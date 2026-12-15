@@ -250,7 +250,7 @@ the last of part 1. A multipart archive is downloaded and read as one file.
 | Nothing, or an older version | Take the lock; download and transcode at once (R-DL-6). Events as it goes |
 | This version, complete | Return at once. Every stored leaf is sent as an event, already complete |
 | This version, half done | Take the lock; resume the download or the transcode |
-| A newer version than the spec | Open decision (§8) |
+| A newer version than the spec | The newer version serves, or `StaleSpec` with `older_spec="error"` (§8.1) |
 
 - **R-OPEN-1** Opening is idempotent: a second open of the same spec, in this
   process or another, joins the one running.
@@ -338,7 +338,9 @@ made again if IV needs to parse the file again.
 
 ## 8. Open decisions
 
-1. **A spec older than the cache:** an error, or serve the newer version?
+1. **A spec older than the cache:** decided in phase 05: the newest complete
+   version serves (logged); `Settings.older_spec = "error"` raises `StaleSpec`
+   instead.
 2. **Later optimizations, not in the first version:**
    - For a non-solid 7z or a zip with a filter, fetch only the byte ranges of
      the matching entries.
@@ -355,5 +357,5 @@ Each phase has its design in `docs/<NN>_<name>/DESIGN.md` ([AGENT.md](AGENT.md))
 | [02](02_archive_readers/DESIGN.md) | Archive readers: telling formats apart, zip (with spanned), 7z, tar.gz, tar.xz, part-set names, passwords | R-ID-1b, R-TX-1*, R-TX-5, R-TX-8* | Done |
 | [03](03_transcoder/DESIGN.md) | Transcoder: recursion, filter, nested part sets, spooling, `.zst`, failed and fake archives, safe paths | R-FILTER-1, R-TX-2* to R-TX-4, R-TX-8c | Done |
 | [04](04_store/DESIGN.md) | Store: SQLite, version folders, file lock, leases, retention, resuming a transcode | R-CACHE-*, R-LOCK-*, R-RET-*, R-TX-6, R-TX-7 | Done |
-| 05 | Public API: `RemoteFileSystem`, the handle, events, `read`, `stream`, `materialize`, `identity` | R-OPEN-*, R-EVT-*, R-API-* | Next |
+| [05](05_public_api/DESIGN.md) | Public API: `RemoteFileSystem`, the handle, events, `read`, `stream`, `materialize`, `identity` | R-OPEN-*, R-EVT-*, R-API-* | Next |
 | 06 | Measure and harden: big fixtures, the throughput of §6.1, Windows | R-NF-*, §6.1 | |
