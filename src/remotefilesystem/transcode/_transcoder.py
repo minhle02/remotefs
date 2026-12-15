@@ -176,6 +176,7 @@ class Transcoder:
         plain = self._decryptor.plain_name(name) if self._decryptor is not None else None
         path = safe_path(plain or name)
         if ctx.store.is_complete(path):
+            ctx.paths.claim(path)
             return
         store_file_as_leaf(ctx, path, plaintext.file, plaintext.part_sizes[0])  # type: ignore[arg-type]
 

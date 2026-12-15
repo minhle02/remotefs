@@ -214,6 +214,8 @@ the last of part 1. A multipart archive is downloaded and read as one file.
 ```
 <cache_root>/<prefix>-<id>/
     .rfs-cache.sqlite3            # versions, entries, progress, last access
+    .rfs-cache.lock               # the writer lock (R-LOCK-1)
+    v<version>.lease              # leases on that version (R-LOCK-4)
     v<version>/
         download/chunk-<start>-<end>.data  # until transcoded (R-DL-8)
         store/<entry path>.zst    # one per leaf
@@ -224,7 +226,9 @@ the last of part 1. A multipart archive is downloaded and read as one file.
 - **R-CACHE-1** `prefix` and `id` are cleaned to be safe as folder names on every
   OS.
 - **R-CACHE-2** The database records, for each version: its state, and for
-  each entry its path, size, state, and last access.
+  each entry its path, size, state, and last access; and the entries and parts
+  that failed, with their reason. It is the truth about state: a file on disk
+  that it does not record as complete is not used.
 - **R-CACHE-3** A new version is built in its own folder. The old one keeps
   serving until the new one is complete, then is deleted once no lease holds it.
 
@@ -259,6 +263,9 @@ the last of part 1. A multipart archive is downloaded and read as one file.
   Windows), which the OS lets go of when its process dies. A waiting process
   gives up after 30 minutes (configurable) with a "busy" error.
 - **R-LOCK-3** SQLite runs in WAL mode, so readers do not wait for the writer.
+- **R-LOCK-4** A lease (R-API-4) is a shared OS file lock on the version's
+  lease file; deleting a version takes it exclusive, without waiting, and
+  skips the version if it cannot.
 
 ### 5.7 Events
 
@@ -347,6 +354,6 @@ Each phase has its design in `docs/<NN>_<name>/DESIGN.md` ([AGENT.md](AGENT.md))
 | [01](01_download/DESIGN.md) | Download: the spec, chunks on disk, fetching by priority, the chunks as one seekable file | R-ID-1a, R-DL-* | Done |
 | [02](02_archive_readers/DESIGN.md) | Archive readers: telling formats apart, zip (with spanned), 7z, tar.gz, tar.xz, part-set names, passwords | R-ID-1b, R-TX-1*, R-TX-5, R-TX-8* | Done |
 | [03](03_transcoder/DESIGN.md) | Transcoder: recursion, filter, nested part sets, spooling, `.zst`, failed and fake archives, safe paths | R-FILTER-1, R-TX-2* to R-TX-4, R-TX-8c | Done |
-| 04 | Store: SQLite, version folders, file lock, leases, retention, resuming a transcode | R-CACHE-*, R-LOCK-*, R-RET-*, R-TX-6, R-TX-7 | Next |
-| 05 | Public API: `RemoteFileSystem`, the handle, events, `read`, `stream`, `materialize`, `identity` | R-OPEN-*, R-EVT-*, R-API-* | |
+| [04](04_store/DESIGN.md) | Store: SQLite, version folders, file lock, leases, retention, resuming a transcode | R-CACHE-*, R-LOCK-*, R-RET-*, R-TX-6, R-TX-7 | Done |
+| 05 | Public API: `RemoteFileSystem`, the handle, events, `read`, `stream`, `materialize`, `identity` | R-OPEN-*, R-EVT-*, R-API-* | Next |
 | 06 | Measure and harden: big fixtures, the throughput of §6.1, Windows | R-NF-*, §6.1 | |

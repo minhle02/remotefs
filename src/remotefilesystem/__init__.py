@@ -8,8 +8,10 @@ from .archives import (
     RandomAccessDecryption,
     order_parts,
 )
+from .cache import CacheSettings
 from .errors import (
     ArchiveError,
+    Busy,
     Cancelled,
     DecryptError,
     DownloadFailed,
@@ -28,6 +30,8 @@ from .transcode import TranscodeSettings
 
 __all__ = [
     "ArchiveError",
+    "Busy",
+    "CacheSettings",
     "Cancelled",
     "DecryptError",
     "Decryption",

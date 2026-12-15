@@ -156,6 +156,7 @@ class Level:
             self.failed(entry, error)
             return False
         if self.ctx.store.is_complete(path):
+            self.ctx.paths.claim(path)      # a later spelling in another case must not overwrite it
             return False
         if self.is_part_name(path):
             return True

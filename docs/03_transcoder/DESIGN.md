@@ -113,7 +113,7 @@ flowchart TD
     F -- no --> NULL
     SPOOL -- cannot be opened --> LEAF2[the spool stored as a leaf, warning]
     HOLD --> G[group by folder at the end] --> J{set whole?}
-    J -- yes --> JS[joined parts: detect, then a job; not an archive: each part a leaf]
+    J -- yes --> JS[joined parts: detect, then a job, or each part a leaf if not an archive]
     J -- no --> FAIL[EntryFailed for the set]
 ```
 
@@ -720,7 +720,8 @@ Known limits, for later phases:
 
 - On a case-insensitive disk, `FolderStore.is_complete("log.txt")` is true once
   `Log.txt.zst` exists, so `log.txt` is skipped quietly. Phase 04's store
-  decides on case (its database knows the paths).
+  decides on case (its database knows the paths). Fixed in phase 04 (§8, row 12):
+  a leaf already complete is claimed before it is skipped.
 - After a hole, a reader that fails on a header (`zipfile`, `tarfile`) may give
   `ArchiveError` or `NotAnArchive` rather than `DecryptError`; `run` accepts
   any `ArchiveError` after a hole as "completed with failures".

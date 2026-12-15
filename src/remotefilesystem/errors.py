@@ -87,3 +87,16 @@ class UnsafePath(ArchiveError):
 
 class Cancelled(RemoteFileSystemError):
     """The work was cancelled by the caller."""
+
+
+class Busy(RemoteFileSystemError):
+    """The writer lock of a remote file was not had within ``lock_timeout``: another process builds it."""
+
+
+class InvalidTransition(RemoteFileSystemError):
+    """An event the current state of a version does not accept (a programming error)."""
+
+    def __init__(self, state: str, event: str) -> None:
+        super().__init__(f"{state} does not accept {event}")
+        self.state = state
+        self.event = event

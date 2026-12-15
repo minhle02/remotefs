@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from archive_fakes import StreamOnlyDecryptor, TestGcmDecryptor, file_key, remote_of
-from make_fixtures import FILE_KEY, encrypt_file, tar_bytes, zip_bytes
+from make_fixtures import FILE_KEY, encrypt_file, tar_bytes, tar_in_order, zip_bytes
 from remotefilesystem.archives import FileDecryptor, Plaintext, group_part_sets, open_plaintext
 from remotefilesystem.errors import (
     ArchiveError,
@@ -23,7 +23,7 @@ from remotefilesystem.errors import (
     NotAnArchive,
     NotEnoughSpace,
 )
-from remotefilesystem.events import EntryAdded, EntryCompleted, PartFailed
+from remotefilesystem.events import EntryAdded, EntryCompleted, EntryFailed, PartFailed
 from remotefilesystem.spec import Part, RemoteFileSpec
 from remotefilesystem.transcode import FolderStore, Transcoder, TranscodeSettings
 from transcode_fakes import (
@@ -170,6 +170,19 @@ def test_unsafe_names_fail_alone_and_nothing_is_written_outside_the_store(tmp_pa
         data = decompress((tmp_path / "store" / f"{path}.zst").read_bytes())
         assert hashlib.sha256(data).hexdigest() == expected["sha256"]
     log.assert_ordered()
+
+
+def test_a_leaf_complete_from_an_earlier_run_still_claims_its_name_against_another_case(tmp_path):
+    # A resume: "Log.txt" was committed before, so it is skipped, and "log.txt" must be refused
+    # (it would overwrite "Log.txt.zst" on a disk that ignores case). The store is a fake, so this
+    # does not depend on the host file system.
+    tar = tar_in_order([("Log.txt", b"first"), ("log.txt", b"second")], "gz")
+    store = MemoryStore(complete={"Log.txt"})
+    run = run_bytes(tmp_path, [("a.tar.gz", tar)], store=store)
+    assert run.error is None
+    assert "log.txt" not in store.opened and store.opened == []
+    assert run.log.failed == {"log.txt": "a file of this name is already stored"}
+    assert EntryFailed("log.txt", "a file of this name is already stored") in run.log.events
 
 
 # --- passwords inside ---------------------------------------------------------------------
