@@ -235,3 +235,4 @@ Check on GitHub, by the user (a push of a tag is outward-facing):
 | 8 | The test puts the script module in `sys.modules` before it runs it | A dataclass needs its module there |
 | 9 | `.gitignore` has `dist/` | `uv build` writes there |
 | 10 | One macOS job (Python 3.13), with `timeout-minutes: 30`, in `ci.yml` and `release.yml` | GitHub cancelled queued macOS arm64 jobs for lack of capacity; one job asks for fewer runners. The timeout counts run time only, not the wait in the queue |
+| 11 | No macOS job in `ci.yml` or `release.yml`; row 10 is replaced | GitHub cancelled the one macOS job too, with no runner. The user tests on macOS locally before a release |

@@ -648,8 +648,8 @@ Every dependency must have binary wheels for Windows, macOS and Linux. Do not ad
 `uv run scripts/check_wheels.py` checks this for Windows x86-64, macOS arm64 and x86-64, and Linux x86-64 and arm64.
 
 Each push runs GitHub Actions (`.github/workflows/ci.yml`).
-One job runs the tests and `mypy` on Ubuntu and Windows with Python 3.12 and 3.13, and on macOS with Python 3.13. It also runs `uv sync` in each example folder.
-Hosted macOS runners are scarce. Thus there is one macOS job, and it stops after 30 minutes.
+One job runs the tests and `mypy` on Ubuntu and Windows, with Python 3.12 and 3.13. It also runs `uv sync` in each example folder.
+CI does not run on macOS, because hosted macOS runners were not available. Run the tests on a Mac before a release.
 Another job runs `scripts/check_wheels.py`.
 
 ### Make a release
@@ -667,7 +667,7 @@ A tag that starts with `v` makes a GitHub Release. There is no upload to PyPI.
 3. Wait for the workflow `.github/workflows/release.yml`. It does these steps:
    - It builds the wheel and the sdist one time.
    - It runs `scripts/check_dist.py`. The tag must agree with `version`.
-   - It installs the wheel on Ubuntu and Windows with Python 3.12 and 3.13, and on macOS with Python 3.13. It runs the tests on the installed wheel.
+   - It installs the wheel on Ubuntu and Windows, with Python 3.12 and 3.13. It runs the tests on the installed wheel.
    - It makes the release with both files. It marks a version with `a`, `b`, `rc` or `dev` as a pre-release.
 
 If one job fails, the workflow makes no release. To run the workflow again on a tag that exists, use `workflow_dispatch` and give the tag.
