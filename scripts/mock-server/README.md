@@ -16,6 +16,8 @@ uv run scripts/mock-server/make_fixtures.py --log-size 64MiB   # big, for timing
 | `bugreport-zip-spanned` | `bugreport.z01`, `.z02`, `.zip`: offsets count from each part |
 | `bugreport-tar-gz`, `bugreport-tar-xz` | One file |
 | `bugreport-7z-encrypted` | One file, AES with encrypted headers, password `secret` |
+| `bugreport-zip-aes` | One file, WinZip AES-256, password `secret` |
+| `bugreport-7z-split-enc` | `bugreport.7z.001.enc` … `.003.enc`: the split 7z with each part encrypted on its own (AES-256-GCM, `nonce \| ciphertext \| tag`, key in `manifest.json`) |
 | `bugreport-broken-tar-gz` | Holds `android/broken.7z.001` without parts 2 and 3 |
 | `plain-log` | `app.log`, not an archive |
 
@@ -29,10 +31,16 @@ android/radio.7z.001 … .003     a raw split 7z → radio.log
 android/kernel.z01, .z02, .zip  a spanned zip → dmesg.txt, last_kmsg.txt
 android/notes.zip               text, only named like a zip
 qnx/qnx01.tar.xz                slog2.txt
+android/modem.z01.enc, .z02.enc, .zip.enc   an encrypted spanned zip → modem.log, modem_crash.txt
+android/logcat003.tar.gz.enc    an encrypted tar.gz → logcat.txt
+android/tampered.log.enc        one ciphertext byte flipped: must fail
 ```
 
+(`bugreport-broken-tar-gz` holds the tree without the three encrypted entries.)
+
 `manifest.json` lists for each remote file its parts (URL, size, SHA-256),
-and what a correct transcoder stores: each leaf's entry path, size and SHA-256,
+the files of the outer archive (`members`: size, SHA-256; and `plaintext_parts` for
+encrypted parts), the file key (`file_key`, hex), and what a correct transcoder stores: each leaf's entry path, size and SHA-256,
 and the entries that must fail.
 
 ## Serve them

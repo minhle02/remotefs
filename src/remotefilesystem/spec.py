@@ -3,20 +3,32 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from urllib.parse import unquote, urlparse
 
 
 @dataclass(frozen=True)
 class Part:
-    """One part of a remote file: what the fetcher needs to find it, and its size."""
+    """One part of a remote file: what the fetcher needs to find it, its size and its name.
+
+    ``name`` is the part's file name, which file-level decryption uses. Left
+    out, it is the last segment of the URL path of ``ref`` (unquoted), or
+    ``ref`` itself if that is empty.
+    """
 
     ref: str
     size: int
+    name: str | None = None
 
     def __post_init__(self) -> None:
         if not self.ref:
             raise ValueError("a part needs a ref")
         if self.size < 0:
             raise ValueError(f"a part's size cannot be negative: {self.size}")
+        if self.name is None:
+            object.__setattr__(self, "name", unquote(urlparse(self.ref).path.rsplit("/", 1)[-1])
+                               or self.ref)
+        elif not self.name:
+            raise ValueError("a part's name cannot be empty")
 
 
 @dataclass(frozen=True)

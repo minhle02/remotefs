@@ -49,3 +49,30 @@ class ReadTimeout(RemoteFileSystemError):
         super().__init__(f"chunk {chunk} did not arrive within {timeout:g} s")
         self.chunk = chunk
         self.timeout = timeout
+
+
+class ArchiveError(RemoteFileSystemError):
+    """An archive, or one entry of it, cannot be read.
+
+    ``why`` never holds a local path, a password or a key.
+    """
+
+    def __init__(self, why: str) -> None:
+        super().__init__(why)
+        self.why = why
+
+
+class NotAnArchive(ArchiveError):
+    """The bytes cannot be opened as the format that was said: cut short, or a damaged index."""
+
+
+class WrongPassword(ArchiveError):
+    """An archive needs a password and has none, or the one given is wrong."""
+
+
+class MissingPart(ArchiveError):
+    """A spanned zip has fewer parts than its end record says."""
+
+
+class DecryptError(ArchiveError):
+    """The caller's decryption failed: wrong key, not authentic, cut short, or the hook raised."""

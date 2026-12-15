@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import tarfile
 import time
+from typing import Any
 
 import py7zr
 import pytest
@@ -17,7 +18,7 @@ CHUNK = 32 * 1024
 
 
 def settings(**changes) -> DownloadSettings:
-    values = dict(chunk_size=CHUNK, workers=16, backoff=0.01, free_space_margin=0)
+    values: dict[str, Any] = dict(chunk_size=CHUNK, workers=16, backoff=0.01, free_space_margin=0)
     values.update(changes)
     return DownloadSettings(**values)
 

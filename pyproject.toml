@@ -9,6 +9,8 @@ authors = [
 requires-python = ">=3.12"
 dependencies = [
     "httpx>=0.29.0",
+    "py7zr>=1.1.4",
+    "pyzipper>=0.4.0",
 ]
 
 [build-system]
@@ -18,7 +20,8 @@ build-backend = "uv_build"
 [dependency-groups]
 dev = [
     "fastapi>=0.168.0",
-    "py7zr>=1.1.4",
+    "mypy>=2.4.1",
+    "pycryptodomex>=3.24.2",
     "pytest>=9.2.0",
     "pytest-asyncio>=1.5.0",
     "uvicorn>=0.56.0",
@@ -32,3 +35,7 @@ asyncio_default_fixture_loop_scope = "function"
 
 [tool.mypy]
 mypy_path = "scripts/mock-server"
+
+[[tool.mypy.overrides]]
+module = ["pyzipper"]
+ignore_missing_imports = true

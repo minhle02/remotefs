@@ -65,8 +65,10 @@ class RemoteFileSpec:
 - **R-ID-1** `id` is a hash of a stable key the caller makes: the URL of the
   file, or of all parts of a multipart archive, without what changes between
   requests (signature and expiry of a signed URL).
-- **R-ID-1a** `Part(ref: str, size: int)`: `ref` is what the fetcher needs to
-  find the part (a URL, a key), `size` its length in bytes.
+- **R-ID-1a** `Part(ref: str, size: int, name: str | None = None)`: `ref` is
+  what the fetcher needs to find the part (a URL, a key), `size` its length in
+  bytes, `name` its file name (default: the last segment of `ref`'s path),
+  which R-TX-8 uses.
 - **R-ID-1b** `parts` is in the order of the archive: `.001`, `.002`, ... for a
   raw split; `.z01`, `.z02`, ..., then `.zip` last for a spanned zip. A helper
   `order_parts(names)` gives that order, since `.zip` sorts first by name.
@@ -139,7 +141,8 @@ the last of part 1. A multipart archive is downloaded and read as one file.
 - **R-TX-3** Each stored leaf is one `.zst` file, zstd level 9 (configurable).
 - **R-TX-4** Entry paths are checked: no absolute paths, no `..`, no links out
   of the cache folder.
-- **R-TX-5** Passwords for zip and 7z come from a provider the caller gives:
+- **R-TX-5** Archive-level encryption: passwords for zip and 7z come from a
+  provider the caller gives:
   `password(spec, entry_path) -> str | None`. A wrong or missing password fails
   that entry (and what is below it), not the whole remote file, where the
   format allows it.
@@ -147,6 +150,49 @@ the last of part 1. A multipart archive is downloaded and read as one file.
   archive may be decompressed again from the start to reach the leaves not done.
 - **R-TX-7** If resuming fails (damaged database or `.zst`), the version's
   `.zst` files are deleted and transcoding starts again from the chunks.
+- **R-TX-8** File-level encryption: any file may be encrypted on its own, with
+  a scheme only the caller knows (`logcat01.z01.enc`). That includes a part of
+  the remote file and an entry at any depth. The caller gives a
+  `FileDecryptor`; the library knows no cipher.
+  - `plain_name(name) -> str | None` says whether a file is encrypted, and
+    gives its name once decrypted (`logcat01.z01`).
+  - `decryption(spec, path) -> Decryption` starts decrypting one file.
+    `Decryption.update(bytes) -> bytes` takes ciphertext of any size and gives
+    plaintext, and may hold bytes back (such as a trailing tag).
+    `Decryption.finish() -> bytes` gives the rest, and raises if the file is
+    not authentic. Every scheme gives this.
+  - Optional: `random_access(spec, path, ciphertext) ->
+    RandomAccessDecryption | None`, for a scheme that can decrypt any range
+    (AES-GCM can, being counter mode underneath). The default gives None:
+    stream only. Its `size` is the plaintext size, and
+    `read(offset, length) -> bytes` gives plaintext that is not verified.
+    `ciphertext` is the library's: its `size`, and `read(offset, length)` of
+    the downloaded ciphertext, which waits for chunks not yet there. The base
+    class gives it to the hook as `read_cipher(offset, length)`.
+  - `FileDecryptor`, `Decryption` and `RandomAccessDecryption` are abstract
+    base classes the caller subclasses.
+- **R-TX-8a** A file is decrypted before anything else is done with it: before
+  its format is detected, and before part sets are grouped. Grouping uses
+  plain names, so `x.z01.enc`, `x.z02.enc` and `x.zip.enc` are one spanned
+  zip. Its entry path uses its plain name.
+- **R-TX-8b** Decrypted bytes are trusted only once `finish` has succeeded.
+  Nothing taken from an encrypted file completes before that: not a leaf, and
+  not a leaf below it. Without random access, an encrypted archive is opened
+  only then. With random access (R-TX-8e), it may be read before, but what is
+  read from it waits for `finish`.
+- **R-TX-8c** A failed decryption fails that file and all below it
+  (`EntryFailed`). For a part of the remote file, the version fails.
+- **R-TX-8d** Without random access, the encrypted parts of the remote file
+  are decrypted, in order, as their chunks arrive, into one plaintext file
+  that the readers read once all of it is there. The chunks stay as they were
+  downloaded. The plaintext file is deleted with the chunks (R-DL-8).
+- **R-TX-8e** With random access for every encrypted part, the readers read
+  the plaintext straight from the chunks, while they download, and no
+  plaintext file is made. Alongside, `update` and `finish` run over each
+  encrypted part, in order, to check it. The leaves are written as they come,
+  and complete once every part has passed `finish`. If one fails, they are
+  deleted and the version fails. Random access is used only for the parts of
+  the remote file: an entry inside an archive comes as a stream.
 
 ### 5.3 The cache on disk
 
@@ -281,8 +327,8 @@ Each phase has its design in `docs/<NN>_<name>/DESIGN.md` ([AGENT.md](AGENT.md))
 |---|---|---|---|
 | 00 | Mock server and fixtures; the worker pool | test support | Done |
 | [01](01_download/DESIGN.md) | Download: the spec, chunks on disk, fetching by priority, the chunks as one seekable file | R-ID-1a, R-DL-* | Done |
-| 02 | Archive readers: telling formats apart, zip (with spanned), 7z, tar.gz, tar.xz, part-set names, passwords | R-ID-1b, R-TX-1*, R-TX-5 | Next |
-| 03 | Transcoder: recursion, filter, nested part sets, spooling, `.zst`, failed and fake archives, safe paths | R-FILTER-1, R-TX-2* to R-TX-4 | |
+| [02](02_archive_readers/DESIGN.md) | Archive readers: telling formats apart, zip (with spanned), 7z, tar.gz, tar.xz, part-set names, passwords | R-ID-1b, R-TX-1*, R-TX-5, R-TX-8* | Done |
+| 03 | Transcoder: recursion, filter, nested part sets, spooling, `.zst`, failed and fake archives, safe paths | R-FILTER-1, R-TX-2* to R-TX-4 | Next |
 | 04 | Store: SQLite, version folders, file lock, leases, retention, resuming a transcode | R-CACHE-*, R-LOCK-*, R-RET-*, R-TX-6, R-TX-7 | |
 | 05 | Public API: `RemoteFileSystem`, the handle, events, `read`, `stream`, `materialize`, `identity` | R-OPEN-*, R-EVT-*, R-API-* | |
 | 06 | Measure and harden: big fixtures, the throughput of §6.1, Windows | R-NF-*, §6.1 | |

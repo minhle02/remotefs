@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from collections.abc import Callable
 import email.utils
 import logging
 import random
@@ -84,7 +85,7 @@ class Stats:
 class TokenBucket:
     """Limits bytes per second. A take that overdraws waits until the debt is paid."""
 
-    def __init__(self, rate_of: callable) -> None:
+    def __init__(self, rate_of: Callable[[], float]) -> None:
         self._rate_of = rate_of           # read each time, so a change applies at once
         self._tokens = 0.0
         self._time = time.monotonic()

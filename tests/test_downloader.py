@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -15,7 +16,7 @@ CHUNK = 16
 
 
 def settings(**changes) -> DownloadSettings:
-    values = dict(chunk_size=CHUNK, workers=4, backoff=0.001, free_space_margin=0,
+    values: dict[str, Any] = dict(chunk_size=CHUNK, workers=4, backoff=0.001, free_space_margin=0,
                   progress_interval=0)
     values.update(changes)
     return DownloadSettings(**values)

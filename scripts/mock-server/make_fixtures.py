@@ -30,8 +30,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import py7zr
+import pyzipper
+from Cryptodome.Cipher import AES
 
 PASSWORD = "secret"
+# The key of the test file-level encryption: AES-256-GCM, each file as
+# ``nonce (12 bytes) | ciphertext | tag (16 bytes)``, the nonce made from the file's name.
+FILE_KEY = bytes(range(32))
 FIXED_DATE = (2026, 12, 14, 10, 0, 0)
 FIXED_MTIME = 1_797_242_400  # 2026-12-14 10:00:00 UTC
 DEFAULT_OUT = Path(__file__).parent / "data"
@@ -57,7 +62,7 @@ def log_text(rng: random.Random, size: int) -> bytes:
     """Log lines in logcat style, about ``size`` bytes. Compresses about 4-6x."""
     out = io.StringIO()
     written = 0
-    seconds = rng.randrange(86_400)
+    seconds = float(rng.randrange(86_400))
     while written < size:
         seconds += rng.random() * 0.05
         h, rem = divmod(int(seconds) % 86_400, 3600)
@@ -78,7 +83,7 @@ def log_text(rng: random.Random, size: int) -> bytes:
 def tar_bytes(files: dict[str, bytes], compression: str) -> bytes:
     """A tar archive, compressed with ``"gz"`` or ``"xz"``."""
     buffer = io.BytesIO()
-    with tarfile.open(fileobj=buffer, mode=f"w:{compression}") as archive:
+    with tarfile.open(fileobj=buffer, mode=f"w:{compression}") as archive:  # type: ignore[call-overload]
         for name, data in sorted(files.items()):
             info = tarfile.TarInfo(name)
             info.size, info.mtime, info.mode = len(data), FIXED_MTIME, 0o644
@@ -86,15 +91,37 @@ def tar_bytes(files: dict[str, bytes], compression: str) -> bytes:
     return buffer.getvalue()
 
 
-def zip_bytes(files: dict[str, bytes]) -> bytes:
-    """A zip archive without ZIP64 records (spanned_zip relies on that)."""
+def zip_bytes(files: dict[str, bytes], zip64: bool = False) -> bytes:
+    """A zip archive. ZIP64 records only where a count needs them, and only if ``zip64``."""
     buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED, allowZip64=False) as archive:
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED, allowZip64=zip64) as archive:
         for name, data in sorted(files.items()):
             info = zipfile.ZipInfo(name, FIXED_DATE)
             info.compress_type = zipfile.ZIP_DEFLATED
             archive.writestr(info, data)
     return buffer.getvalue()
+
+
+def aes_zip_bytes(files: dict[str, bytes], password: str) -> bytes:
+    """A zip archive whose entries are encrypted with WinZip AES-256."""
+    buffer = io.BytesIO()
+    with pyzipper.AESZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED,
+                             encryption=pyzipper.WZ_AES) as archive:
+        archive.setpassword(password.encode())
+        archive.setencryption(pyzipper.WZ_AES, nbits=256)
+        for name, data in sorted(files.items()):
+            info = archive.zipinfo_cls(name, FIXED_DATE)
+            info.compress_type = zipfile.ZIP_DEFLATED
+            archive.writestr(info, data)
+    return buffer.getvalue()
+
+
+def encrypt_file(data: bytes, name: str, key: bytes = FILE_KEY) -> bytes:
+    """The test file-level encryption: ``nonce | AES-256-GCM ciphertext | tag``."""
+    nonce = hashlib.sha256(name.encode()).digest()[:12]
+    cipher = AES.new(key, AES.MODE_GCM, nonce=nonce)
+    ciphertext, tag = cipher.encrypt_and_digest(data)
+    return nonce + ciphertext + tag
 
 
 def sevenzip_bytes(files: dict[str, bytes], password: str | None = None) -> bytes:
@@ -119,6 +146,8 @@ def split_raw(data: bytes, parts: int, name: str) -> list[tuple[str, bytes]]:
 _SPLIT_SIGNATURE = b"PK\x07\x08"
 _CENTRAL_HEADER = b"PK\x01\x02"
 _END_OF_CENTRAL_DIR = b"PK\x05\x06"
+_ZIP64_END = b"PK\x06\x06"
+_ZIP64_LOCATOR = b"PK\x06\x07"
 
 
 def spanned_zip(data: bytes, parts: int, stem: str) -> list[tuple[str, bytes]]:
@@ -126,20 +155,25 @@ def spanned_zip(data: bytes, parts: int, stem: str) -> list[tuple[str, bytes]]:
 
     As Info-ZIP's ``zip -s`` writes it (APPNOTE 8.5): the first part starts with
     the split signature, and every position in the central directory and in the
-    end record is a part number and an offset from the start of that part.
-    No bytes move; only those fields are rewritten.
+    end records (ZIP64 ones too) is a part number and an offset from the start
+    of that part. No bytes move; only those fields are rewritten. The entries
+    themselves must not need ZIP64 fields.
     """
-    if b"PK\x06\x06" in data:
-        raise ValueError("ZIP64 archives are not handled")
     end = data.rfind(_END_OF_CENTRAL_DIR)
     (_, _, _, _, entries, cd_size, cd_offset, _) = struct.unpack_from("<IHHHHIIH", data, end)
+    zip64_at = data.rfind(_ZIP64_END, 0, end)
+    if zip64_at >= 0:
+        (_, _, _, _, _, _, _, entries, cd_size, cd_offset) = struct.unpack_from(
+            "<4sQHHIIQQQQ", data, zip64_at)
+    first_end = zip64_at if zip64_at >= 0 else end
 
     stream = bytearray(_SPLIT_SIGNATURE + data)
     shift = len(_SPLIT_SIGNATURE)
+    first_end += shift
     end += shift
     size = math.ceil(len(stream) / parts)
     starts = list(range(0, len(stream), size))
-    while len(starts) > 1 and starts[-1] > end:  # the end record stays in the last part
+    while len(starts) > 1 and starts[-1] > first_end:  # the end records stay in the last part
         starts.pop()
     if len(starts) < 2:
         raise ValueError(f"{stem}: {len(data)} bytes is too small to span")
@@ -154,7 +188,10 @@ def spanned_zip(data: bytes, parts: int, stem: str) -> list[tuple[str, bytes]]:
         if stream[position:position + 4] != _CENTRAL_HEADER:
             raise ValueError("central directory not where the end record says")
         name_len, extra_len, comment_len = struct.unpack_from("<HHH", stream, position + 28)
-        local = struct.unpack_from("<I", stream, position + 42)[0] + shift
+        local = struct.unpack_from("<I", stream, position + 42)[0]
+        if local == 0xFFFFFFFF:
+            raise ValueError("entries with ZIP64 offsets are not handled")
+        local += shift
         part = part_of(local)
         struct.pack_into("<H", stream, position + 34, part)
         struct.pack_into("<I", stream, position + 42, local - starts[part])
@@ -163,8 +200,18 @@ def spanned_zip(data: bytes, parts: int, stem: str) -> list[tuple[str, bytes]]:
 
     cd_start = cd_offset + shift
     cd_part = part_of(cd_start)
-    struct.pack_into("<HHHHII", stream, end + 4, last, cd_part, entries_in_last,
-                     entries, cd_size, cd_start - starts[cd_part])
+    if zip64_at >= 0:
+        zip64_at += shift
+        struct.pack_into("<II", stream, zip64_at + 16, last, cd_part)
+        struct.pack_into("<Q", stream, zip64_at + 24, entries_in_last)
+        struct.pack_into("<Q", stream, zip64_at + 48, cd_start - starts[cd_part])
+        struct.pack_into("<IQI", stream, zip64_at + 56 + 4, last, zip64_at - starts[last], last + 1)
+        struct.pack_into("<HHHH", stream, end + 4, last, cd_part, min(entries_in_last, 0xFFFF),
+                         0xFFFF)
+        struct.pack_into("<I", stream, end + 16, 0xFFFFFFFF)
+    else:
+        struct.pack_into("<HHHHII", stream, end + 4, last, cd_part, entries_in_last,
+                         entries, cd_size, cd_start - starts[cd_part])
 
     bounds = starts + [len(stream)]
     return [(f"{stem}.zip" if i == last else f"{stem}.z{i + 1:02d}",
@@ -191,6 +238,10 @@ def build_tree(rng: random.Random, log_size: int, broken: bool = False) -> Tree:
     android/notes.zip               text named like a zip: stored as a leaf
     qnx/qnx01.tar.xz                slog2.txt
     README.txt                      plain
+    android/modem.z01.enc ..        a spanned zip (dmesg-like modem.log), each part
+      .z02.enc, .zip.enc            encrypted on its own (R-TX-8)
+    android/logcat003.tar.gz.enc    an encrypted tar.gz: logcat.txt
+    android/tampered.log.enc        encrypted, one ciphertext byte flipped: must fail
     android/broken.7z.001           only with broken: parts 2 and 3 are missing
     """
     tree = Tree()
@@ -231,11 +282,34 @@ def build_tree(rng: random.Random, log_size: int, broken: bool = False) -> Tree:
     tree.members["README.txt"] = readme
     tree.leaves["README.txt"] = readme
 
+    if not broken:
+        _add_encrypted_files(tree, rng, log_size)
     if broken:
         first, *_ = split_raw(sevenzip_bytes({"lost.log": log()}), 3, "android/broken.7z")
         tree.members[first[0]] = first[1]
         tree.failed.append("android/broken.7z")
     return tree
+
+
+def _add_encrypted_files(tree: Tree, rng: random.Random, log_size: int) -> None:
+    """Files encrypted one by one (R-TX-8), and what a transcoder stores from them."""
+    def log() -> bytes:
+        return log_text(rng, log_size)
+
+    inner = {"modem.log": log(), "modem_crash.txt": log()}
+    for name, data in spanned_zip(zip_bytes(inner), 3, "android/modem"):
+        tree.members[name + ".enc"] = encrypt_file(data, name)
+    tree.leaves.update({f"android/modem.zip/{k}": v for k, v in inner.items()})
+
+    inner = {"logcat.txt": log()}
+    tree.members["android/logcat003.tar.gz.enc"] = encrypt_file(
+        tar_bytes(inner, "gz"), "android/logcat003.tar.gz")
+    tree.leaves["android/logcat003.tar.gz/logcat.txt"] = inner["logcat.txt"]
+
+    tampered = bytearray(encrypt_file(log(), "android/tampered.log"))
+    tampered[12 + 10] ^= 0x01
+    tree.members["android/tampered.log.enc"] = bytes(tampered)
+    tree.failed.append("android/tampered.log")
 
 
 # --- Remote files and the manifest ---------------------------------------------
@@ -245,22 +319,29 @@ def _sha256(data: bytes) -> str:
 
 
 def _remote_file(name: str, kind: str, parts: list[tuple[str, bytes]], tree: Tree,
-                 out: Path, password: str | None = None) -> dict:
+                 out: Path, password: str | None = None,
+                 plaintext_parts: list[bytes] | None = None) -> dict:
     folder = out / name
     folder.mkdir(parents=True)
     for part_name, data in parts:
         (folder / part_name).write_bytes(data)
-    return {
+    remote = {
         "name": name,
         "kind": kind,
         "password": password,
         "size": sum(len(data) for _, data in parts),
         "parts": [{"url": f"/{name}/{part_name}", "size": len(data), "sha256": _sha256(data)}
                   for part_name, data in parts],
+        "members": {path: {"size": len(data), "sha256": _sha256(data)}
+                    for path, data in sorted(tree.members.items())},
         "leaves": {path: {"size": len(data), "sha256": _sha256(data)}
                    for path, data in sorted(tree.leaves.items())},
         "failed": sorted(tree.failed),
     }
+    if plaintext_parts is not None:  # each part is encrypted on its own: say what is inside
+        remote["plaintext_parts"] = [{"size": len(data), "sha256": _sha256(data)}
+                                     for data in plaintext_parts]
+    return remote
 
 
 def generate(out: Path, log_size: int = 256 * 1024, parts: int = 3, seed: int = 1) -> dict:
@@ -280,6 +361,9 @@ def generate(out: Path, log_size: int = 256 * 1024, parts: int = 3, seed: int = 
     broken = build_tree(rng, log_size, broken=True)
     plain = Tree(leaves={"app.log": log_text(rng, log_size)})
 
+    enc_plain = split_raw(sevenzip_bytes(tree.members), parts, "bugreport.7z")
+    enc_parts = [(f"{name}.enc", encrypt_file(data, name)) for name, data in enc_plain]
+
     files = [
         _remote_file("bugreport-7z-split", "7z",
                      split_raw(sevenzip_bytes(tree.members), parts, "bugreport.7z"), tree, out),
@@ -292,11 +376,17 @@ def generate(out: Path, log_size: int = 256 * 1024, parts: int = 3, seed: int = 
         _remote_file("bugreport-7z-encrypted", "7z",
                      [("bugreport.7z", sevenzip_bytes(tree.members, PASSWORD))], tree, out,
                      password=PASSWORD),
+        _remote_file("bugreport-zip-aes", "zip",
+                     [("bugreport.zip", aes_zip_bytes(tree.members, PASSWORD))], tree, out,
+                     password=PASSWORD),
+        _remote_file("bugreport-7z-split-enc", "7z", enc_parts, tree, out,
+                     plaintext_parts=[data for _, data in enc_plain]),
         _remote_file("bugreport-broken-tar-gz", "tar.gz",
                      [("bugreport.tar.gz", tar_bytes(broken.members, "gz"))], broken, out),
         _remote_file("plain-log", "file", [("app.log", plain.leaves["app.log"])], plain, out),
     ]
-    manifest = {"seed": seed, "log_size": log_size, "remote_files": files}
+    manifest = {"seed": seed, "log_size": log_size, "file_key": FILE_KEY.hex(),
+                "remote_files": files}
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     return manifest
 
