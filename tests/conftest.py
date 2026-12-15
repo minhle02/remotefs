@@ -32,6 +32,9 @@ def mock_server(_session_server: MockServer):
     defaults = asdict(Settings(rate=0, total_rate=0))
     _session_server.stats.reset()
     yield _session_server
+    for hold in list(_session_server.app.state.holds):      # a test that did not release leaves none behind
+        hold.release()
+    _session_server.app.state.holds.clear()
     for field in fields(Settings):
         setattr(_session_server.settings, field.name, defaults[field.name])
 

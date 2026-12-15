@@ -65,12 +65,27 @@ The requirements are in [docs/INTENT.md](docs/INTENT.md).
 ## Installation
 
 The library needs Python 3.12 or later. All dependencies have binary wheels, and none needs a system library.
+The library runs on Windows, macOS and Linux. The tests run on all three systems (see [Development](#development)).
 
-1. Add the library to your project. Use the path of this repository:
+1. Add the library to your project. Use one of these ways.
 
-   ```sh
-   uv add /path/to/RemoteFileSystem
-   ```
+   - Install the wheel of a release. Replace `<version>` with the version, for example `0.1.0`:
+
+     ```sh
+     uv add "remotefilesystem @ https://github.com/minhle02/remotefs/releases/download/v<version>/remotefilesystem-<version>-py3-none-any.whl"
+     ```
+
+   - Install from a tag of the git repository:
+
+     ```sh
+     uv add "remotefilesystem @ git+https://github.com/minhle02/remotefs@v0.1.0"
+     ```
+
+   - Install from a checkout on your disk. Use this to work on the library at the same time:
+
+     ```sh
+     uv add /path/to/RemoteFileSystem
+     ```
 
 2. Import the names from the top-level package:
 
@@ -148,6 +163,12 @@ The function runs for each request. A token that expires can change between two 
 The options `timeout` (seconds, default 60) and `max_connections` (default 16) are also available.
 `HttpFetcher` follows redirects. It never puts the query of a URL in an error message.
 
+`HttpFetcher` detects a change of the remote file during a download.
+It keeps the `ETag` of each part (the `Last-Modified` date, if the `ETag` is weak) and sends it in `If-Range` in the next requests for that part.
+The library also saves these values in the download folder, so a resume checks them too.
+When the file changes, the server sends the whole new file, or the size is not the same. The fetcher then raises `RemoteChanged`.
+A server that gives neither value gets no `If-Range` header.
+
 ### A custom fetcher
 
 A custom fetcher is any object with an `async fetch` method. The method must give exactly `length` bytes.
@@ -169,6 +190,9 @@ class MyFetcher:
 ```
 
 If the fetcher has an `aclose` method, `rfs.close()` calls it.
+
+A custom fetcher can detect that the remote file changed. In that case, raise `RemoteChanged(part)`.
+The library then fails the version and deletes its chunks. The fetcher does not need any other method for this.
 
 ## Make a RemoteFileSpec
 
@@ -497,6 +521,7 @@ No message contains a path on the local disk.
 | Error | Meaning | What to do |
 |---|---|---|
 | `FetchError` | One fetch failed. `transient` tells if a retry can work. | In a fetcher, raise it. The library retries a transient error. |
+| `RemoteChanged` | A fetch found that the remote file changed during the download. It is a `FetchError` that is never transient. | The version fails with `why` = "the remote file changed; give a new version". Open a spec with a new `version`. |
 | `DownloadFailed` | A chunk failed after all retries, or the download was closed. | Check the server and the network. Open the spec again. The download resumes. |
 | `NotEnoughSpace` | The disk does not have room for the download. | Free disk space or change the cache root. |
 | `ReadTimeout` | A read waited too long for a chunk (`download.read_timeout`). | Increase the timeout, or check the network. |
@@ -538,8 +563,8 @@ The errors from `ArchiveError` down to `UnsafePath` usually show in events (`Ent
     v<version>.lease              # leases on that version
     v<version>/
         download/                 # chunk files, until the transcode is complete
-        store/<entry path>.zst    # one file per leaf
-        plain/<entry path>        # plain copies, only those that you asked for
+        store/<disk path>.zst     # one file per leaf
+        plain/<disk path>         # plain copies, only those that you asked for
         spool/                    # inner archives that the library reads now
 ```
 
@@ -548,6 +573,15 @@ Rules:
 - A plain copy that nobody accessed for `plain_days` is deleted.
 - A version that nobody accessed for `version_days` is deleted, with its plain copies.
 - The library never deletes what a lease holds. An open stream or a `materialize` block holds a lease.
+- The disk path is the entry path, with one change on each segment that Windows refuses.
+  Such a segment gets a clean name and a hash. Examples are `aux.log`, `a:b.txt`, `x.` and names over 120 characters.
+  The rule is the same on all systems, so you can move a cache between machines.
+  The database keeps the exact entry path. Events and the API use the exact entry path.
+- On Windows, the library uses long paths (`\\?\`) for its own files. `materialize` gives a normal path, without the prefix.
+  A program that opens a plain path over 260 characters can fail on Windows. Keep the cache root short.
+- On Windows, a program can hold a plain copy open. `materialize` then uses that copy if it is complete.
+  If it is not complete, `materialize` raises `EntryUnavailable`.
+- A cache of an earlier version of the library (database schema 1) is deleted and built again.
 - There is no size limit. The check of free space before a download is the only guard.
 
 Retention runs when you call `open` (on the first open of a process, then once an hour at most) and when you call `rfs.sweep()`.
@@ -611,4 +645,33 @@ All code is Python. The heavy work runs in C inside the libraries (zlib, liblzma
    ```
 
 Every dependency must have binary wheels for Windows, macOS and Linux. Do not add a dependency that needs a system library.
+`uv run scripts/check_wheels.py` checks this for Windows x86-64, macOS arm64 and x86-64, and Linux x86-64 and arm64.
+
+Each push runs GitHub Actions (`.github/workflows/ci.yml`).
+One job runs the tests and `mypy` on Ubuntu and Windows with Python 3.12 and 3.13, and on macOS with Python 3.13. It also runs `uv sync` in each example folder.
+Hosted macOS runners are scarce. Thus there is one macOS job, and it stops after 30 minutes.
+Another job runs `scripts/check_wheels.py`.
+
+### Make a release
+
+A tag that starts with `v` makes a GitHub Release. There is no upload to PyPI.
+
+1. Change `version` in `pyproject.toml`. Commit the change.
+2. Make the tag. The tag is `v` and the version, for example `v0.1.0`:
+
+   ```sh
+   git tag v0.1.0
+   git push origin v0.1.0
+   ```
+
+3. Wait for the workflow `.github/workflows/release.yml`. It does these steps:
+   - It builds the wheel and the sdist one time.
+   - It runs `scripts/check_dist.py`. The tag must agree with `version`.
+   - It installs the wheel on Ubuntu and Windows with Python 3.12 and 3.13, and on macOS with Python 3.13. It runs the tests on the installed wheel.
+   - It makes the release with both files. It marks a version with `a`, `b`, `rc` or `dev` as a pre-release.
+
+If one job fails, the workflow makes no release. To run the workflow again on a tag that exists, use `workflow_dispatch` and give the tag.
+To check the files on your computer, run `uv build` and then `uv run scripts/check_dist.py dist --tag v<version>`.
+
+To measure the speed and the memory on a real bug report, see [scripts/bench/README.md](scripts/bench/README.md).
 The design of each phase is in `docs/<NN>_<name>/DESIGN.md`.

@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ._events import Event, Supersede
+from ._names import long_path
 from ._oslock import FileLock
 
 if TYPE_CHECKING:
@@ -64,17 +65,17 @@ class VersionContext:
 
     def make_folders(self) -> None:
         for name in ("download", "spool", "store", "plain"):
-            (self.folder / name).mkdir(parents=True, exist_ok=True)
+            long_path(self.folder / name).mkdir(parents=True, exist_ok=True)
 
     def delete_download_and_spool(self) -> None:
         for name in ("download", "spool"):
-            shutil.rmtree(self.folder / name, ignore_errors=True)
+            shutil.rmtree(long_path(self.folder / name), ignore_errors=True)
 
     def delete_folder(self) -> bool:
         """Delete ``v<version>/``. False if a file will not go (logged, with no path)."""
         failed: list[BaseException] = []
-        shutil.rmtree(self.folder, onexc=lambda _f, _p, error: failed.append(error))
-        if self.folder.exists():
+        shutil.rmtree(long_path(self.folder), onexc=lambda _f, _p, error: failed.append(error))
+        if long_path(self.folder).exists():
             self.log.warning("a version folder could not be deleted yet: %s",
                              getattr(failed[0], "strerror", None) if failed else "not empty")
             return False
@@ -89,24 +90,24 @@ class VersionContext:
     def clean_for_resume(self) -> None:
         """What a cut-short build left: keep what the database vouches for, drop the rest."""
         db, version, folder = self._remote.db, self.version, self.folder
-        shutil.rmtree(folder / "spool", ignore_errors=True)
-        (folder / "spool").mkdir(parents=True, exist_ok=True)
-        store = folder / "store"
+        shutil.rmtree(long_path(folder / "spool"), ignore_errors=True)
+        long_path(folder / "spool").mkdir(parents=True, exist_ok=True)
+        store = long_path(folder / "store")
         for part in store.rglob("*.zst.part"):
             part.unlink(missing_ok=True)
         db.delete_entries(version, ("writing", "failed"))
         db.delete_failed_parts(version)
         complete = db.complete_entries(version)
         for row in complete:
-            leaf = store / f"{row.path}.zst"
+            leaf = store / f"{row.disk_path}.zst"
             if not leaf.is_file() or leaf.stat().st_size != row.stored_size:
                 self.log.warning("a stored leaf does not match the database: all leaves are transcoded again")
                 for name in ("store", "plain"):
-                    shutil.rmtree(folder / name, ignore_errors=True)
-                    (folder / name).mkdir(parents=True, exist_ok=True)
+                    shutil.rmtree(long_path(folder / name), ignore_errors=True)
+                    long_path(folder / name).mkdir(parents=True, exist_ok=True)
                 db.delete_entries(version)
                 return
-        known = {f"{row.path}.zst" for row in complete}
+        known = {f"{row.disk_path}.zst" for row in complete}
         for found in store.rglob("*.zst"):
             if found.is_file() and found.relative_to(store).as_posix() not in known:
                 found.unlink(missing_ok=True)

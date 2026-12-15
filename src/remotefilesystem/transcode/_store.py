@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 from typing import BinaryIO, Protocol
 
+from remotefilesystem.cache._names import long_path, safe_join
+
 
 class LeafStore(Protocol):
     """One ``.zst`` per leaf. Each path is used by one sink at a time."""
@@ -29,13 +31,13 @@ class FolderStore:
     """``root/<path>.zst.part`` while written, ``root/<path>.zst`` once committed."""
 
     def __init__(self, root: Path) -> None:
-        self.root = Path(root)
+        self.root = long_path(root)
 
     def _target(self, path: str) -> Path:
-        target = self.root / f"{path}.zst"
-        if not target.resolve().is_relative_to(self.root.resolve()):
-            raise ValueError("the path leaves the store")
-        return target
+        try:
+            return safe_join(self.root, f"{path}.zst")
+        except ValueError:
+            raise ValueError("the path leaves the store") from None
 
     def is_complete(self, path: str) -> bool:
         return self._target(path).is_file()

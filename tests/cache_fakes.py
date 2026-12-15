@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import multiprocessing
 import os
+import sys
 import time
 from collections.abc import Callable
 from multiprocessing.synchronize import Event as MpEvent
@@ -15,6 +16,8 @@ from remotefilesystem.cache._events import Event
 from remotefilesystem.cache._oslock import FileLock
 
 DAY = 86400.0
+# A spawned process starts more slowly on Windows (it imports the library again): wait longer for it.
+SPAWN_SLOW = 3.0 if sys.platform == "win32" else 1.0
 
 
 class FakeClock:
@@ -136,13 +139,13 @@ class HeldLock:
         self.process = _CTX.Process(target=_hold, args=(str(path), shared, self._ready, self._stop, die),
                                     daemon=True)
         self.process.start()
-        if not self._ready.wait(20):
+        if not self._ready.wait(20 * SPAWN_SLOW):
             self.release()
             raise RuntimeError("the other process did not get the lock")
 
     def release(self) -> None:
         self._stop.set()
-        self.process.join(10)
+        self.process.join(10 * SPAWN_SLOW)
         if self.process.is_alive():
             self.process.kill()
             self.process.join(5)
@@ -161,7 +164,7 @@ def hold_lock_in_subprocess(path: Path, shared: bool) -> HeldLock:
 def lock_held_by_a_process_that_dies(path: Path, shared: bool = False) -> HeldLock:
     """A process takes the lock and exits at once; returns once it has exited."""
     held = HeldLock(path, shared, die=True)
-    held.process.join(10)
+    held.process.join(10 * SPAWN_SLOW)
     return held
 
 
@@ -186,8 +189,8 @@ def begin_in_subprocess(folder: Path, version: int, timeout: float) -> tuple[str
     process = _CTX.Process(target=_begin, args=(str(folder), version, timeout, answers), daemon=True)
     process.start()
     try:
-        return answers.get(timeout=30)
+        return answers.get(timeout=30 * SPAWN_SLOW)
     finally:
-        process.join(10)
+        process.join(10 * SPAWN_SLOW)
         if process.is_alive():
             process.kill()

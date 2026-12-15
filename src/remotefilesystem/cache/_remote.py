@@ -17,8 +17,8 @@ from ._db import Database, DatabaseDamaged, EntryRow, PartRow, VersionInfo
 from ._events import Begin, Event, Lease as LeaseEvent
 from ._lease import Lease
 from ._machine import StateMachine
-from ._names import remote_folder_name, safe_join
-from ._oslock import FileLock
+from ._names import disk_path, long_path, remote_folder_name, safe_join
+from ._oslock import FileLock, unlink_retry
 from ._retention import SweepReport, sweep_remote
 from ._settings import CacheSettings
 from ._states import Absent
@@ -52,12 +52,12 @@ class RemoteCache:
         return self.folder / f"v{version}.lease"
 
     def leaf_path(self, version: int, path: str) -> Path:
-        return safe_join(self.version_folder(version) / "store", f"{path}.zst")
+        return safe_join(self.version_folder(version) / "store", f"{disk_path(path)}.zst")
 
     def plain_path(self, version: int, path: str, make_parents: bool = True) -> Path:
-        target = safe_join(self.version_folder(version) / "plain", path)
+        target = safe_join(self.version_folder(version) / "plain", disk_path(path))
         if make_parents:
-            target.parent.mkdir(parents=True, exist_ok=True)
+            long_path(target.parent).mkdir(parents=True, exist_ok=True)
         return target
 
     # --- the database -----------------------------------------------------------------
@@ -82,8 +82,9 @@ class RemoteCache:
                 raise Busy(f"{self.folder.name} is damaged and being repaired by another process")
         try:
             log.warning("the database of a remote file is damaged and is made again")
+            self._close_retired()              # Windows deletes no file this process still has open
             for suffix in ("", "-wal", "-shm"):
-                (self.folder / f"{DB_NAME}{suffix}").unlink(missing_ok=True)
+                unlink_retry(self.folder / f"{DB_NAME}{suffix}")
             database = Database.open(self.folder / DB_NAME)
             for child in self.folder.iterdir():
                 if child.is_dir() and _VERSION_FOLDER.fullmatch(child.name):
@@ -91,14 +92,21 @@ class RemoteCache:
                     held = FileLock(self.lease_path(version))
                     if held.acquire(shared=False, timeout=0):
                         try:
-                            shutil.rmtree(child, ignore_errors=True)
-                            self.lease_path(version).unlink(missing_ok=True)
+                            shutil.rmtree(long_path(child), ignore_errors=True)
+                            held.remove()
                         finally:
                             held.release()
             return database
         finally:
             if lock is not None:
                 lock.release()
+
+    def _close_retired(self) -> None:
+        """Close the databases a thread may still hold: the file is damaged, so they are not to be trusted."""
+        with self._db_lock:
+            retired, self._retired = self._retired, []
+            for database in retired:
+                database.close()
 
     def _reopen(self) -> None:
         """Open the database again. A thread that holds the old one keeps a working connection:

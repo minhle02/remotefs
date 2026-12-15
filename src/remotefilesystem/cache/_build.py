@@ -14,7 +14,7 @@ from remotefilesystem.events import EntryFailed, PartFailed, TranscodeEvent
 from ._db import Database
 from ._events import Fail, Finish
 from ._machine import StateMachine
-from ._names import safe_join
+from ._names import disk_path, long_path, safe_join
 from ._oslock import FileLock
 
 if TYPE_CHECKING:
@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 
 
 class DbLeafStore:
-    """The phase 03 ``LeafStore`` over ``store/<path>.zst`` and the ``entries`` table.
+    """The phase 03 ``LeafStore`` over ``store/<disk path>.zst`` and the ``entries`` table.
 
     A leaf is written whole, then recorded: the rename comes first, then the row.
     """
@@ -36,7 +36,7 @@ class DbLeafStore:
         self._complete = {row.path for row in db.complete_entries(version)}
 
     def _target(self, path: str) -> Path:
-        return safe_join(self._dir, f"{path}.zst")
+        return safe_join(self._dir, f"{disk_path(path)}.zst")
 
     def _part(self, path: str) -> Path:
         target = self._target(path)
@@ -51,20 +51,20 @@ class DbLeafStore:
         self._db.upsert_entry(self._version, path, "writing", self._clock())
         with self._lock:
             self._complete.discard(path)
-        part.parent.mkdir(parents=True, exist_ok=True)
-        return open(part, "wb")
+        long_path(part.parent).mkdir(parents=True, exist_ok=True)
+        return open(long_path(part), "wb")
 
     def commit(self, path: str, size: int) -> None:
         target = self._target(path)
-        os.replace(self._part(path), target)
+        os.replace(long_path(self._part(path)), long_path(target))
         self._db.upsert_entry(self._version, path, "complete", self._clock(), size=size,
-                              stored_size=target.stat().st_size)
+                              stored_size=long_path(target).stat().st_size)
         with self._lock:
             self._complete.add(path)
 
     def discard(self, path: str) -> None:
-        self._part(path).unlink(missing_ok=True)
-        self._target(path).unlink(missing_ok=True)
+        long_path(self._part(path)).unlink(missing_ok=True)
+        long_path(self._target(path)).unlink(missing_ok=True)
         with self._lock:
             self._complete.discard(path)
         row = self._db.entry(self._version, path)

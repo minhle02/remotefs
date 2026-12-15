@@ -158,3 +158,24 @@ def test_session_must_start_before_open_and_wait(tmp_path):
         session.wait()
     session.close()
     session.close()
+
+
+def test_a_chunk_deleted_between_the_check_and_the_read_gives_the_download_error(full_store):
+    """Seen on Windows CI: the download failed (the remote file changed) and deleted
+    the chunks after the reader saw chunk 0 there. The reader must get the download's
+    error, not a KeyError."""
+    store, _ = full_store
+
+    class RacingStore(ChunkStore):
+        def has(self, index: int) -> bool:   # the check passes, as it did before the delete
+            return True
+
+    racing = RacingStore(store.folder, store.plan)
+    racing.discard()
+    failure = DownloadFailed(None, "the remote file changed; give a new version")
+
+    def wait_for(index: int) -> None:
+        raise failure
+
+    with pytest.raises(DownloadFailed, match="remote file changed"):
+        ChunkFile(racing, wait_for).read(4)

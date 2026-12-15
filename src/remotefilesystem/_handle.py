@@ -18,8 +18,8 @@ import zstandard
 from ._build import Build, Outcome, Status
 from ._bus import CallbackDispatcher, EventBus, Subscription
 from ._leaves import LeafIndex
-from .cache import Lease, RemoteCache
-from .errors import Closed, LeafDamaged
+from .cache import Lease, RemoteCache, long_path
+from .errors import Closed, EntryUnavailable, LeafDamaged
 from .events import Event
 from .spec import RemoteFileSpec
 
@@ -223,9 +223,10 @@ class Handle:
             row = self._remote.db.entry(self.version, path)
             leaf = self._remote.leaf_path(self.version, path)
             try:
-                if row is not None and row.stored_size is not None and leaf.stat().st_size != row.stored_size:
+                if (row is not None and row.stored_size is not None
+                        and long_path(leaf).stat().st_size != row.stored_size):
                     raise LeafDamaged(path)
-                file = open(leaf, "rb")
+                file = open(long_path(leaf), "rb")
             except FileNotFoundError:
                 raise LeafDamaged(path) from None
             return LeafStream(_ZstdRaw(file, path, row.size if row is not None else None), lease)
@@ -244,7 +245,7 @@ class Handle:
             remote, version = self._remote, self.version
             target = remote.plain_path(version, path)
             with self._plain_lock(remote.folder.name, version, path):
-                if not (remote.has_plain(version, path) and target.is_file()):
+                if not (remote.has_plain(version, path) and long_path(target).is_file()):
                     self._make_plain(path, target)
                 remote.touch_plain(version, path)
                 remote.touch(version, path)
@@ -254,23 +255,39 @@ class Handle:
                 lease.close()
 
     def _make_plain(self, path: str, target: Path) -> None:
-        part = target.with_name(f"{target.name}.part-{os.getpid()}-{next(_counter)}")
+        part = long_path(target.with_name(f"{target.name}.part-{os.getpid()}-{next(_counter)}"))
         row = self._remote.db.entry(self.version, path)
         try:
-            with open(self._remote.leaf_path(self.version, path), "rb") as source, open(part, "wb") as out:
+            with open(long_path(self._remote.leaf_path(self.version, path)), "rb") as source, \
+                    open(part, "wb") as out:
                 try:
                     _, written = zstandard.ZstdDecompressor().copy_stream(source, out)
                 except zstandard.ZstdError:
                     raise LeafDamaged(path) from None
             if row is not None and row.size is not None and written != row.size:
                 raise LeafDamaged(path)
-            os.replace(part, target)
+            self._replace(part, target, path, None if row is None else row.size)
         except FileNotFoundError:
             part.unlink(missing_ok=True)
             raise LeafDamaged(path) from None
         except BaseException:
             part.unlink(missing_ok=True)
             raise
+
+    def _replace(self, part: Path, target: Path, path: str, size: int | None) -> None:
+        """Put the new copy in place. On Windows a copy that a consumer holds open cannot be replaced:
+        a complete copy that the database records is used as it is."""
+        try:
+            os.replace(part, long_path(target))
+        except PermissionError:
+            part.unlink(missing_ok=True)
+            try:
+                complete = (self._remote.has_plain(self.version, path) and size is not None
+                            and long_path(target).stat().st_size == size)
+            except OSError:
+                complete = False
+            if not complete:
+                raise EntryUnavailable(path, "the plain copy is in use") from None
 
     # --- closing -----------------------------------------------------------------------
 

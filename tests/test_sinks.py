@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from archive_fakes import MemorySink, RecordingVisitor
+from remotefilesystem.cache._names import long_path
 from remotefilesystem.archives import HEAD_SIZE, Entry
 from remotefilesystem.errors import ArchiveError, Cancelled, NotEnoughSpace
 from remotefilesystem.events import EntryAdded, EntryCompleted
@@ -117,7 +118,7 @@ def test_a_spool_gets_the_bytes_and_on_close_gets_the_size(tmp_path: Path):
     sink.abort()
     [(spool, size)] = got
     assert size == 7 and spool.read_bytes() == b"abcdefg"
-    assert spool.parent == tmp_path / "spool" and spool.name.startswith("spool-")
+    assert spool.parent == long_path(tmp_path / "spool") and spool.name.startswith("spool-")
     assert "x.zip" not in spool.name         # never named after an entry
 
 

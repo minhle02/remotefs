@@ -237,3 +237,73 @@ def test_leaves_of_a_nested_tar_match_manifest(mock_data):
         log = inner.extractfile("logcat.txt").read()
     expected = remote["leaves"]["android/logcat001.tar.gz/logcat.txt"]
     assert hashlib.sha256(log).hexdigest() == expected["sha256"]
+
+
+# --- validators, and a file that changes under the server (phase 06) ------------------------------
+
+def _own_file(mock_server, mock_data, data: bytes = b"0123456789" * 10) -> str:
+    folder = mock_data[0] / "mock-own"
+    folder.mkdir(exist_ok=True)
+    (folder / "f.bin").write_bytes(data)
+    return mock_server.url + "/mock-own/f.bin"
+
+
+def test_replace_file_changes_the_bytes_the_etag_and_the_last_modified(mock_server, mock_data):
+    url = _own_file(mock_server, mock_data)
+    before = httpx.head(url).headers
+    mock_server.replace_file("mock-own/f.bin", b"abcdefghij" * 10)       # the same size
+    after = httpx.head(url).headers
+    assert after["etag"] != before["etag"] and after["last-modified"] != before["last-modified"]
+    assert httpx.get(url, headers={"Range": "bytes=0-9"}).content == b"abcdefghij"
+    changed = httpx.get(url, headers={"Range": "bytes=0-9", "If-Range": before["etag"]})
+    assert changed.status_code == 200 and changed.content == b"abcdefghij" * 10
+    changed = httpx.get(url, headers={"Range": "bytes=0-9", "If-Range": before["last-modified"]})
+    assert changed.status_code == 200
+    same = httpx.get(url, headers={"Range": "bytes=0-9", "If-Range": after["last-modified"]})
+    assert same.status_code == 206
+
+
+def test_replace_file_refuses_a_path_that_leaves_the_folder(mock_server):
+    with pytest.raises(ValueError):
+        mock_server.replace_file("../escape", b"x")
+
+
+def test_the_etag_setting_gives_a_weak_or_no_etag_and_a_weak_etag_never_matches(mock_server, mock_data):
+    url = _own_file(mock_server, mock_data)
+    mock_server.settings.etag = "weak"
+    weak = httpx.head(url).headers["etag"]
+    assert weak.startswith("W/")
+    assert httpx.get(url, headers={"Range": "bytes=0-9", "If-Range": weak}).status_code == 200
+    mock_server.settings.etag = "none"
+    assert "etag" not in httpx.head(url).headers
+    mock_server.settings.last_modified = False
+    assert "last-modified" not in httpx.head(url).headers
+
+
+def test_the_stats_record_the_if_range_header(mock_server, mock_data):
+    url = _own_file(mock_server, mock_data)
+    mock_server.stats.reset()
+    httpx.get(url, headers={"Range": "bytes=0-9", "If-Range": '"x"'})
+    httpx.get(url, headers={"Range": "bytes=0-9"})
+    assert [r["if_range"] for r in mock_server.stats.snapshot()["requests"]] == ['"x"', None]
+
+
+def test_a_held_range_waits_until_it_is_released(mock_server, mock_data):
+    import threading
+    got: list[int] = []
+
+    def ask(range_header: str) -> None:
+        got.append(httpx.get(mock_server.url + PLAIN, headers={"Range": range_header}, timeout=10).status_code)
+
+    with mock_server.hold(PLAIN, first=1000) as hold:
+        other = threading.Thread(target=ask, args=("bytes=0-99",))
+        held = threading.Thread(target=ask, args=("bytes=900-1100",))
+        other.start()
+        other.join(5)
+        assert got == [206] and not hold.wait_hit(0)          # a range before the hold is served
+        held.start()
+        assert hold.wait_hit(5)
+        held.join(0.3)
+        assert held.is_alive() and got == [206]               # this one waits
+    held.join(5)
+    assert got == [206, 206]

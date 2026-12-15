@@ -12,12 +12,20 @@ In pytest, run it in the test's process:
         httpx.get(server.url + "/plain-log/app.log", headers={"Range": "bytes=0-99"})
         server.settings.drop_rate = 0.5      # change the faults while it runs
         server.stats.snapshot()              # what was served
+        server.replace_file("plain-log/app.log", b"new bytes")   # a file that changes under it
+        with server.hold("plain-log/app.log", first=1000) as hold:   # requests for byte 1000 on wait...
+            hold.wait_hit(5)                 # ...until one has come, and then
+        # the ``with`` ends: the held requests go on
 
 Endpoints:
     GET, HEAD /<path>     the file; the query string is ignored (like a signed URL)
     GET  /_stats          requests served so far
     POST /_stats/reset
     GET, PUT /_settings   the speed and faults; PUT takes a JSON object of fields
+
+Validators: each answer has an ``ETag`` and a ``Last-Modified``. ``etag`` in the settings is
+``"strong"``, ``"weak"`` or ``"none"``; ``last_modified`` False leaves the header out. A request with
+``If-Range`` that does not match gets the whole file, as RFC 9110 says.
 """
 
 from __future__ import annotations
@@ -27,6 +35,7 @@ import asyncio
 from collections.abc import Callable
 import email.utils
 import logging
+import os
 import random
 import re
 import threading
@@ -53,6 +62,49 @@ class Settings:
     drop_rate: float = 0.0        # chance that a body stops partway and the connection closes
     token: str | None = None      # if set, requests need "Authorization: Bearer <token>"
     block_size: int = 64 * 1024   # bytes written at a time
+    etag: str = "strong"          # "strong", "weak" (W/"..."), or "none": no ETag header
+    last_modified: bool = True    # False: no Last-Modified header
+
+
+class Hold:
+    """Requests for a range of a file wait, before the first byte of their body, until ``release``.
+
+    A request is held if its path is ``path`` and its range overlaps ``first`` to ``last``
+    (``last`` None: to the end of the file). Made by ``MockServer.hold``; also a context manager.
+    """
+
+    def __init__(self, path: str, first: int = 0, last: int | None = None) -> None:
+        self.path = "/" + path.lstrip("/")
+        self.first, self.last = first, last
+        self._released = threading.Event()
+        self._hit = threading.Event()
+        self.hits = 0
+
+    def matches(self, path: str, first: int, last: int) -> bool:
+        return (path == self.path and last >= self.first
+                and (self.last is None or first <= self.last))
+
+    @property
+    def released(self) -> bool:
+        return self._released.is_set()
+
+    def release(self) -> None:
+        """Let the held requests, and later ones, go."""
+        self._released.set()
+
+    def wait_hit(self, timeout: float) -> bool:
+        """Wait until a request is held. False if none came in ``timeout`` seconds."""
+        return self._hit.wait(timeout)
+
+    def _arrive(self) -> None:
+        self.hits += 1
+        self._hit.set()
+
+    def __enter__(self) -> Hold:
+        return self
+
+    def __exit__(self, *_) -> None:
+        self.release()
 
 
 class Stats:
@@ -163,6 +215,9 @@ def create_app(root: Path, settings: Settings | None = None, stats: Stats | None
     app = FastAPI(title="Remote File System mock server", docs_url="/_docs", redoc_url=None)
     app.state.settings, app.state.stats = settings, stats
     buckets: dict[str, TokenBucket] = {}   # made in the server's event loop
+    generations: dict[Path, int] = {}      # how often ``replace_file`` changed a file
+    holds: list[Hold] = []                 # added and removed from the test's thread; read here
+    app.state.root, app.state.generations, app.state.holds = root, generations, holds
 
     def total_bucket() -> TokenBucket:
         if "total" not in buckets:
@@ -195,7 +250,8 @@ def create_app(root: Path, settings: Settings | None = None, stats: Stats | None
     @app.api_route("/{path:path}", methods=["GET", "HEAD"])
     async def serve(path: str, request: Request) -> Response:
         record = stats.add({"method": request.method, "path": "/" + path,
-                            "range": request.headers.get("range"), "status": 0,
+                            "range": request.headers.get("range"),
+                            "if_range": request.headers.get("if-range"), "status": 0,
                             "first": None, "last": None, "bytes_sent": 0, "dropped": False})
 
         def reply(status: int, headers: dict | None = None) -> Response:
@@ -214,13 +270,21 @@ def create_app(root: Path, settings: Settings | None = None, stats: Stats | None
 
         info = file.stat()
         size = info.st_size
-        etag = f'"{size:x}-{info.st_mtime_ns:x}"'
+        etag = f'"{size:x}-{info.st_mtime_ns:x}-{generations.get(file, 0):x}"'
         modified = email.utils.formatdate(info.st_mtime, usegmt=True)
-        headers = {"Accept-Ranges": "bytes", "ETag": etag, "Last-Modified": modified}
+        headers = {"Accept-Ranges": "bytes"}
+        matching = []                      # what ``If-Range`` may hold; a weak ETag never matches
+        if settings.etag != "none":
+            headers["ETag"] = f"W/{etag}" if settings.etag == "weak" else etag
+        if settings.etag == "strong":
+            matching.append(etag)
+        if settings.last_modified:
+            headers["Last-Modified"] = modified
+            matching.append(modified)
 
         if_range = request.headers.get("if-range")
         range_header = request.headers.get("range")
-        if if_range and if_range not in (etag, modified):
+        if if_range and if_range not in matching:
             range_header = None            # the file changed: send all of it
         try:
             wanted = parse_range(range_header, size)
@@ -237,6 +301,11 @@ def create_app(root: Path, settings: Settings | None = None, stats: Stats | None
         if request.method == "HEAD":
             return reply(status, headers)
 
+        for hold in list(holds):
+            if not hold.released and hold.matches("/" + path, first, last):
+                hold._arrive()
+                while not hold.released:
+                    await asyncio.sleep(0.01)
         drop_at = rng.randrange(length) if length and rng.random() < settings.drop_rate else None
         record["status"] = status
         return StreamingResponse(_body(file, first, length, drop_at, record),
@@ -276,6 +345,7 @@ class MockServer:
                  seed: int | None = None, **settings) -> None:
         self.settings = Settings(**settings)
         self.stats = Stats()
+        self.root = Path(root).resolve()
         self.app = create_app(root, self.settings, self.stats, seed)
         self._server = uvicorn.Server(uvicorn.Config(
             self.app, host=host, port=port, log_level="warning", lifespan="off"))
@@ -294,7 +364,28 @@ class MockServer:
         self.url = f"http://{host}:{port}"
         return self
 
+    def replace_file(self, relative: str, data: bytes) -> None:
+        """Change a served file: its bytes, its ETag and its Last-Modified, whatever the clock says."""
+        file = (self.root / relative).resolve()
+        if not file.is_relative_to(self.root):
+            raise ValueError("the path leaves the folder")
+        old = file.stat().st_mtime_ns if file.exists() else time.time_ns()
+        temporary = file.with_name(file.name + ".replace")
+        temporary.write_bytes(data)
+        os.utime(temporary, ns=(old + 10_000_000_000, old + 10_000_000_000))   # 10 s on: a new HTTP date
+        os.replace(temporary, file)
+        generations = self.app.state.generations
+        generations[file] = generations.get(file, 0) + 1
+
+    def hold(self, relative: str, first: int = 0, last: int | None = None) -> Hold:
+        """Make requests for bytes ``first`` to ``last`` of a file wait until ``Hold.release``."""
+        hold = Hold(relative, first, last)
+        self.app.state.holds.append(hold)
+        return hold
+
     def stop(self) -> None:
+        for hold in self.app.state.holds:
+            hold.release()
         if self._thread:
             self._server.should_exit = True
             self._thread.join(timeout=10)

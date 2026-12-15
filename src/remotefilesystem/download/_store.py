@@ -9,6 +9,8 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import BinaryIO
 
+from remotefilesystem.cache._names import long_path
+
 from ._plan import Chunk, ChunkPlan
 
 _CHUNK_NAME = re.compile(r"chunk-\d+-\d+\.data")
@@ -24,12 +26,13 @@ class ChunkStore:
     """
 
     def __init__(self, folder: Path, plan: ChunkPlan, max_open: int = 8) -> None:
-        self.folder = Path(folder)
+        self.folder = long_path(folder)
         self.plan = plan
         self.folder.mkdir(parents=True, exist_ok=True)
         self._max_open = max_open
         self._lock = threading.Lock()
         self._done: set[int] = set()
+        self._discarded = False
         self._handles: OrderedDict[int, BinaryIO] = OrderedDict()
 
     def path(self, chunk: Chunk) -> Path:
@@ -74,14 +77,20 @@ class ChunkStore:
         temporary = path.with_name(path.name + _PART_SUFFIX)
         with open(temporary, "wb") as file:
             file.write(data)
-        os.replace(temporary, path)
         with self._lock:
+            if self._discarded:             # a write that was in flight when ``discard`` ran
+                temporary.unlink(missing_ok=True)
+                return
+            handle = self._handles.pop(chunk.index, None)
+            if handle is not None:          # Windows replaces no file that is open
+                handle.close()
+            os.replace(temporary, path)
             self._done.add(chunk.index)
 
     def read(self, chunk: Chunk, offset: int, size: int) -> bytes:
         """Up to ``size`` bytes of a done chunk, from ``offset`` inside it."""
         with self._lock:
-            if chunk.index not in self._done:
+            if chunk.index not in self._done or self._discarded:
                 raise KeyError(f"chunk {chunk.index} is not downloaded")
             handle = self._handles.pop(chunk.index, None)
             if handle is None:
@@ -93,18 +102,37 @@ class ChunkStore:
             return handle.read(size)
 
     def delete_all(self) -> None:
-        """Delete every chunk file and ``.part`` file of this folder."""
-        self.close()
+        """Delete every chunk file and ``.part`` file of this folder.
+
+        The read handles close first, in the same step (Windows deletes no open file). A ``.part`` file
+        that a write in flight still has open stays: that write deletes it when it ends (see ``write``).
+        """
         with self._lock:
+            self._close_handles()
             self._done.clear()
             for entry in os.scandir(self.folder):
-                if entry.is_file() and (_CHUNK_NAME.fullmatch(entry.name)
-                                        or entry.name.endswith(_PART_SUFFIX)):
+                if not entry.is_file():
+                    continue
+                if entry.name.endswith(_PART_SUFFIX):
+                    try:
+                        os.unlink(entry.path)
+                    except PermissionError:
+                        pass
+                elif _CHUNK_NAME.fullmatch(entry.name):
                     os.unlink(entry.path)
+
+    def discard(self) -> None:
+        """Delete every chunk and accept no more: for a remote file that changed."""
+        with self._lock:
+            self._discarded = True
+        self.delete_all()
 
     def close(self) -> None:
         """Close the open file handles. The store can still be used after."""
         with self._lock:
-            for handle in self._handles.values():
-                handle.close()
-            self._handles.clear()
+            self._close_handles()
+
+    def _close_handles(self) -> None:
+        for handle in self._handles.values():
+            handle.close()
+        self._handles.clear()

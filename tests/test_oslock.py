@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 import time
 
 import pytest
@@ -89,3 +90,22 @@ def test_taking_a_held_lock_again_is_an_error(path):
     with pytest.raises(RuntimeError):
         lock.acquire(False, 0)
     lock.release()
+
+
+def test_the_lock_of_this_platform_is_the_one_under_test():
+    from remotefilesystem.cache import _oslock
+    if sys.platform == "win32":
+        assert hasattr(_oslock, "_kernel32"), "LockFileEx is the lock on Windows"
+    else:
+        assert hasattr(_oslock, "fcntl"), "flock is the lock elsewhere"
+
+
+def test_remove_lets_the_lock_go_and_deletes_the_file(path):
+    lock = FileLock(path)
+    assert lock.acquire(False, timeout=0) and path.exists()
+    lock.remove()
+    assert not lock.held and not path.exists()
+    lock.remove()                                          # harmless when not held
+    other = FileLock(path)
+    assert other.acquire(False, timeout=0)                 # the lock is free again
+    other.release()

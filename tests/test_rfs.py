@@ -258,3 +258,67 @@ def test_a_callback_never_runs_with_a_lock_of_the_library_held(open_rfs, mock_da
     again = rfs.open(handle.spec, on_event=late)           # a complete version: the callback gets the replay
     late.wait_for(Completed)
     assert all(late.free) and len(late.events) > 1 and again.status == "complete"
+
+
+# --- a remote file that changes between two opens of one version (phase 06 section 3.4) ----------
+
+import asyncio  # noqa: E402
+
+from remotefilesystem import HttpFetcher, Part, RemoteFileSpec  # noqa: E402
+from remotefilesystem.cache._names import long_path  # noqa: E402
+
+CHUNK_SIZE = 16 * 1024
+
+
+class StallingHttpFetcher(HttpFetcher):
+    """A real ``HttpFetcher`` that never answers for the ranges ``stall`` picks: a download cut short."""
+
+    def __init__(self, stall) -> None:
+        super().__init__()
+        self._stall = stall
+
+    async def fetch(self, spec, part, offset, length):
+        while self._stall(offset):
+            await asyncio.sleep(0.01)
+        return await super().fetch(spec, part, offset, length)
+
+
+def test_a_file_that_changes_between_two_opens_fails_the_resume_and_stores_nothing_of_it(
+        open_rfs, mock_server, mock_data, tmp_path):
+    folder = mock_data[0] / "changing-rfs"
+    folder.mkdir(exist_ok=True)
+    old, new = bytes(range(256)) * 400, bytes(reversed(range(256))) * 450       # 100 KiB, then 112.5 KiB
+    (folder / "app.log").write_bytes(old)
+    url = mock_server.url + "/changing-rfs/app.log"
+    spec = RemoteFileSpec(id="changing", version=1, parts=(Part(url, len(old)),), size_in_bytes=len(old))
+    download = tmp_path / "cache" / remote_folder_name(spec) / "v1" / "download"
+    try:
+        first = open_rfs(StallingHttpFetcher(lambda offset: offset == 4 * CHUNK_SIZE))
+        first.open(spec)
+        wait_until(lambda: (download / "validators.json").is_file()
+                   and len(list(download.glob("chunk-*.data"))) >= 4, what="a part of the download")
+        first.close()                                                       # the version stays building
+        assert state_of(tmp_path, spec) == "building"
+
+        mock_server.replace_file("changing-rfs/app.log", new)               # the same version, a new file
+        second = open_rfs(HttpFetcher())
+        recorder = EventRecorder()
+        handle = second.open(spec, on_event=recorder)
+        outcome = handle.wait(60)
+        assert not outcome.completed and "remote file changed" in (outcome.why or "")
+        assert story(handle)[-1] == Failed(outcome.why or "")
+        assert not leaf_paths(story(handle), EntryCompleted)
+        assert state_of(tmp_path, spec) == "failed"
+        assert not list(long_path(download).glob("chunk-*")) and not (download / "validators.json").exists()
+        remote = RemoteCache(tmp_path / "cache" / remote_folder_name(spec))
+        try:
+            assert [e for e in remote.entries(1) if e.state == "complete"] == []
+            assert not list((remote.version_folder(1) / "store").rglob("*.zst"))
+        finally:
+            remote.close()
+
+        newer = RemoteFileSpec(id="changing", version=2, parts=(Part(url, len(new)),), size_in_bytes=len(new))
+        again = second.open(newer)                                         # a new version starts clean
+        assert again.wait(60).completed and again.read("app.log") == new
+    finally:
+        (folder / "app.log").unlink(missing_ok=True)

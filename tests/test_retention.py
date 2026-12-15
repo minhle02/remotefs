@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import sys
+
 import pytest
 
 from cache_fakes import FakeClock, hold_lock_in_subprocess
-from remotefilesystem.cache import CacheRoot, CacheSettings, RemoteCache
+from remotefilesystem.cache import CacheRoot, CacheSettings, RemoteCache, long_path
 from remotefilesystem.spec import Part, RemoteFileSpec
 
 
@@ -175,3 +177,49 @@ def test_the_root_sweeps_every_remote_folder(tmp_path, clock):
     assert fresh.sweep().versions_deleted == 0
     root.close()
     fresh.close()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows keeps a file that is open from being deleted")
+def test_windows_a_version_with_a_leaf_open_stays_deleting_and_goes_after_it_closes(remote, clock):
+    build_complete(remote, 1)
+    clock.advance(days=4)
+    with open(long_path(remote.leaf_path(1, "a.txt")), "rb"):
+        assert remote.sweep().versions_deleted == 0
+        info = remote.state(1)
+        assert info is not None and info.state == "deleting"
+    assert remote.sweep().versions_deleted == 1
+    assert remote.state(1) is None and not remote.version_folder(1).exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows keeps a file that is open from being deleted")
+def test_windows_a_plain_copy_that_is_open_is_kept_until_the_next_sweep(remote, clock):
+    build_complete(remote, 1)
+    plain = remote.plain_path(1, "a.txt")
+    plain.write_bytes(b"p")
+    remote.touch_plain(1, "a.txt")
+    clock.advance(days=3, seconds=1)
+    with open(plain, "rb"):
+        remote.touch(1, "a.txt")                    # the version stays; the plain copy is old
+        assert remote.sweep().plain_deleted == 0
+        assert remote.has_plain(1, "a.txt")
+    assert remote.sweep().plain_deleted == 1 and not plain.exists()
+
+
+def test_a_plain_copy_that_cannot_be_deleted_is_kept_and_the_sweep_goes_on(remote, clock, monkeypatch):
+    build_complete(remote, 1, "a.txt", "b.txt")
+    for name in ("a.txt", "b.txt"):
+        remote.plain_path(1, name).write_bytes(b"p")
+        remote.touch_plain(1, name)
+    clock.advance(days=3, seconds=1)
+    remote.touch(1, "a.txt")
+    real_unlink = type(remote.plain_path(1, "a.txt")).unlink
+
+    def unlink(self, missing_ok=False):
+        if self.name == "a.txt":
+            raise PermissionError(13, "in use")      # what Windows says for an open file
+        return real_unlink(self, missing_ok=missing_ok)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(type(remote.plain_path(1, "a.txt")), "unlink", unlink)
+        report = remote.sweep()
+    assert report.plain_deleted == 1 and remote.has_plain(1, "a.txt") and not remote.has_plain(1, "b.txt")

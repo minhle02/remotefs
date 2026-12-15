@@ -19,6 +19,17 @@ class FetchError(RemoteFileSystemError):
         self.transient = transient
 
 
+class RemoteChanged(FetchError):
+    """The remote file changed while it was downloaded: a full answer to a ranged request, or another size.
+
+    Never transient: the bytes already fetched belong to the old file.
+    """
+
+    def __init__(self, part: int) -> None:
+        super().__init__("the remote file changed", transient=False)
+        self.part = part
+
+
 class DownloadFailed(RemoteFileSystemError):
     """The download stopped: a chunk failed for good, or it was closed.
 

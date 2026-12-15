@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import sys
 import threading
 
 import pytest
@@ -267,3 +268,63 @@ def test_closing_a_handle_does_not_stop_the_build_and_ends_its_event_iterators(m
     assert not thread.is_alive()
     fetcher.release(0)
     assert other.wait(60).completed                           # the build went on
+
+
+# --- a plain copy that a consumer holds open (phase 06 section 3.3) -----------------------------
+
+def _refuse(source, target):
+    raise PermissionError(13, "the file is in use")
+
+
+def _parts_of(folder):
+    return [p.name for p in folder.iterdir() if ".part-" in p.name]
+
+
+def test_a_refused_replace_uses_the_recorded_complete_copy_and_leaves_no_part(make_handle, monkeypatch):
+    _, handle = make_handle()
+    with handle.materialize(LOG) as target:
+        first = target.read_bytes()
+    with monkeypatch.context() as patch:
+        patch.setattr("remotefilesystem._handle.os.replace", _refuse)
+        handle._make_plain(LOG, target)              # the copy is "open elsewhere": the replace is refused
+    assert target.read_bytes() == first and _parts_of(target.parent) == []
+
+
+def test_a_refused_replace_with_no_record_is_entry_unavailable_and_leaves_no_part(make_handle, monkeypatch):
+    _, handle = make_handle()
+    with handle.materialize(LOG) as target:
+        first = target.read_bytes()
+    handle._remote.db.clear_plain(handle.version, LOG)
+    with monkeypatch.context() as patch:
+        patch.setattr("remotefilesystem._handle.os.replace", _refuse)
+        with pytest.raises(EntryUnavailable) as caught:
+            handle._make_plain(LOG, target)
+    assert "in use" in caught.value.why and str(target.parent) not in str(caught.value)
+    assert target.read_bytes() == first and _parts_of(target.parent) == []
+
+
+def test_a_refused_replace_with_a_copy_of_another_size_is_entry_unavailable(make_handle, monkeypatch):
+    _, handle = make_handle()
+    with handle.materialize(LOG) as target:
+        target.write_bytes(b"cut")
+    with monkeypatch.context() as patch:
+        patch.setattr("remotefilesystem._handle.os.replace", _refuse)
+        with pytest.raises(EntryUnavailable):
+            handle._make_plain(LOG, target)
+    assert _parts_of(target.parent) == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows refuses to replace an open file")
+def test_windows_a_plain_copy_that_is_really_open_is_used_or_unavailable(make_handle):
+    _, handle = make_handle()
+    with handle.materialize(LOG) as target:
+        pass
+    with open(target, "rb") as held:
+        handle._make_plain(LOG, target)              # recorded and complete: used as it is
+        assert held.read() == target.read_bytes() and _parts_of(target.parent) == []
+        handle._remote.db.clear_plain(handle.version, LOG)
+        with pytest.raises(EntryUnavailable):        # not recorded: not used
+            handle._make_plain(LOG, target)
+        assert _parts_of(target.parent) == []
+    with handle.materialize(LOG) as again:           # closed: it works as before
+        assert again == target
