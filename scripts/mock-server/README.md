@@ -72,7 +72,11 @@ Files: `GET` and `HEAD`, with `Range` (`a-b`, `a-`, `-n`; 416 out of
 bounds), `ETag`, `Last-Modified` and `If-Range`. The query string is ignored,
 as a signed URL's would be.
 
-Control: `GET /_stats` (each request: range, status, bytes sent, dropped),
+Validators: `etag` in the settings is `"strong"` (the default), `"weak"` or `"none"`; `last_modified: false`
+leaves out `Last-Modified`. A request with an `If-Range` that does not match gets the whole file (200). A weak
+`ETag` never matches.
+
+Control: `GET /_stats` (each request: range, `if_range`, status, bytes sent, dropped),
 `POST /_stats/reset`, `GET` and `PUT /_settings` (a JSON object of the fields
 above, in bytes/s and seconds). `/_docs` shows them all.
 
@@ -85,3 +89,5 @@ above, in bytes/s and seconds). `/_docs` shows them all.
   A test may change `mock_server.settings` (`drop_rate`, `rate`, ...); it is
   put back after the test. `mock_server.stats.snapshot()` shows what was
   served, e.g. that a resume fetched no chunk twice.
+- `mock_server.replace_file("folder/file", data)` changes a served file, with a new `ETag` and `Last-Modified`:
+  a remote file that changes under the library. Copy a fixture file first; `mock_data` is shared by the session.

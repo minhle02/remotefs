@@ -14,7 +14,7 @@ from ._leaves import LeafIndex
 from ._loop import LoopThread
 from ._settings import Settings
 from .archives import FileDecryptor, Plaintext, open_plaintext
-from .cache import RemoteCache, VersionBuild
+from .cache import RemoteCache, VersionBuild, long_path
 from .download import DownloadSession, Fetcher
 from .errors import Busy, Cancelled, InvalidTransition, RemoteFileSystemError
 from .events import (
@@ -205,7 +205,7 @@ class Build:
                 cancelled = self._cancelled
             if cancelled:
                 raise Cancelled()
-            spool = vb.spool_dir / "plaintext"
+            spool = long_path(vb.spool_dir / "plaintext")
             plaintext = open_plaintext(session.open, self.spec, self._decryptor, spool)
 
             def reopen(holes: list[int]) -> Plaintext:

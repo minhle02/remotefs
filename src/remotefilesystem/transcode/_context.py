@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 from remotefilesystem.archives import FileDecryptor, Format, PlainPartsFile, PlainPiece
+from remotefilesystem.cache._names import long_path
 from remotefilesystem.errors import ArchiveError, NotEnoughSpace
 from remotefilesystem.events import TranscodeEvent
 from remotefilesystem.spec import RemoteFileSpec
@@ -81,7 +82,7 @@ class Context:
                  start_inner: Callable[[InnerArchive], None]) -> None:
         self.spec = spec
         self.store = store
-        self.spool_dir = spool_dir
+        self.spool_dir = long_path(spool_dir)
         self.decryptor = decryptor
         self.password = password
         self.settings = settings

@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 from remotefilesystem.archives import HEAD_SIZE, FileDecryptor, Format, Plaintext, detect, open_archive
+from remotefilesystem.cache._names import long_path
 from remotefilesystem.errors import (
     ArchiveError,
     Cancelled,
@@ -57,7 +58,7 @@ class Transcoder:
                  on_event: EventSink = lambda event: None) -> None:
         self.spec = spec
         self._store = store
-        self._spool_dir = Path(spool_dir)
+        self._spool_dir = long_path(spool_dir)
         self._decryptor = decryptor
         self._password = password
         self._settings = settings

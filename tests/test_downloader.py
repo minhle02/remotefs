@@ -200,3 +200,87 @@ async def test_a_write_error_fails_the_download_without_naming_a_path(tmp_path):
         await downloader.run()
     assert "No space left on device" in str(caught.value)
     assert "secret" not in str(caught.value)
+
+
+# --- a remote file that changes (phase 06 section 3.4) ------------------------------------------
+
+import json  # noqa: E402
+
+from fakes import ValidatingFetcher  # noqa: E402
+from remotefilesystem.errors import RemoteChanged  # noqa: E402
+
+
+def _files(store: ChunkStore) -> list[str]:
+    return sorted(entry.name for entry in store.folder.iterdir())
+
+
+async def test_remote_changed_fails_the_version_and_deletes_the_chunks_and_the_validators(tmp_path):
+    data = make_bytes(CHUNK * 8)
+    fetcher = ValidatingFetcher([data], delay=0.002)
+    fetcher.errors_at[(0, 5 * CHUNK)] = [RemoteChanged(0)]
+    fetcher.hold(0, 6 * CHUNK)                               # a reader waits for a chunk that never comes
+    downloader, store, _ = make(tmp_path, [data], fetcher, settings=settings(workers=2))
+    waiting = asyncio.create_task(downloader.want(6))
+    with pytest.raises(DownloadFailed) as caught:
+        await downloader.run()
+    assert caught.value.chunk == 5 and caught.value.why == "the remote file changed; give a new version"
+    assert fetcher.offsets().count(5 * CHUNK) == 1           # not retried
+    assert _files(store) == []                               # no chunk, no .part, no validators.json
+    assert fetcher.dropped == 1
+    with pytest.raises(DownloadFailed):
+        await waiting
+
+
+async def test_a_chunk_written_after_the_change_is_not_kept(tmp_path):
+    data = make_bytes(CHUNK * 2)
+    _, store, _ = make(tmp_path, [data])
+    store.discard()
+    store.write(store.plan.chunks[0], data[:CHUNK])
+    assert _files(store) == [] and not store.has(0)
+
+
+async def test_the_validators_are_written_whole_as_json(tmp_path):
+    data = make_bytes(CHUNK * 3)
+    downloader, store, fetcher = make(tmp_path, [data], ValidatingFetcher([data]))
+    await downloader.run()
+    assert json.loads((store.folder / "validators.json").read_text()) == {"0": "v0"}
+    assert not [name for name in _files(store) if name.endswith(".part")]
+    assert fetcher.dropped == 1
+
+
+async def test_a_resume_gives_the_stored_validators_back_to_the_fetcher(tmp_path):
+    data = make_bytes(CHUNK * 3)
+    (tmp_path / "download").mkdir()
+    (tmp_path / "download" / "validators.json").write_text(json.dumps({"0": '"abc"', "2": "Mon, 01 Jan 2024"}))
+    downloader, store, fetcher = make(tmp_path, [data], ValidatingFetcher([data]))
+    await downloader.run()
+    assert fetcher.started_with == {0: '"abc"', 2: "Mon, 01 Jan 2024"}
+    assert json.loads((store.folder / "validators.json").read_text()) == {"0": '"abc"', "2": "Mon, 01 Jan 2024"}
+
+
+@pytest.mark.parametrize("text", ["not json", "[1, 2]", '{"x": "y"}'])
+async def test_a_damaged_validators_file_is_the_same_as_none(tmp_path, text):
+    data = make_bytes(CHUNK * 2)
+    (tmp_path / "download").mkdir()
+    (tmp_path / "download" / "validators.json").write_text(text)
+    downloader, store, fetcher = make(tmp_path, [data], ValidatingFetcher([data]))
+    await downloader.run()
+    assert fetcher.started_with == {} and joined(store) == data
+
+
+async def test_a_fetcher_without_validators_still_works_and_leaves_no_file(tmp_path):
+    data = make_bytes(CHUNK * 3)
+    downloader, store, fetcher = make(tmp_path, [data])
+    assert not hasattr(fetcher, "use_validators")
+    await downloader.run()
+    assert joined(store) == data and "validators.json" not in _files(store)
+
+
+async def test_remote_changed_from_a_fetcher_without_validators_also_fails_the_version(tmp_path):
+    data = make_bytes(CHUNK * 3)
+    fetcher = FakeFetcher([data])
+    fetcher.errors_at[(0, CHUNK)] = [RemoteChanged(0)]
+    downloader, store, _ = make(tmp_path, [data], fetcher)
+    with pytest.raises(DownloadFailed, match="changed"):
+        await downloader.run()
+    assert _files(store) == []

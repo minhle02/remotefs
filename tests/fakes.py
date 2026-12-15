@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from collections.abc import Callable, Mapping
 
 from remotefilesystem.errors import FetchError
 from remotefilesystem.spec import Part, RemoteFileSpec
@@ -85,3 +86,37 @@ def transient(message: str = "flaky") -> FetchError:
 
 def permanent(message: str = "gone") -> FetchError:
     return FetchError(message, transient=False)
+
+
+class ValidatingFetcher(FakeFetcher):
+    """A ``FakeFetcher`` that keeps validators as ``HttpFetcher`` does, for the downloader's tests.
+
+    - ``started_with``: what ``use_validators`` gave; ``known``: the validators now (part to text).
+    - The first successful fetch of a part makes the validator ``v<part>`` and tells the listener.
+    - ``dropped``: how many times ``drop_validators`` was called.
+    """
+
+    def __init__(self, parts: list[bytes], delay: float = 0.0) -> None:
+        super().__init__(parts, delay)
+        self.started_with: dict[int, str] | None = None
+        self.known: dict[int, str] = {}
+        self.dropped = 0
+        self._listener: Callable[[int, str], None] | None = None
+
+    def use_validators(self, spec: RemoteFileSpec, known: Mapping[int, str],
+                       on_validator: Callable[[int, str], None]) -> None:
+        self.started_with = dict(known)
+        self.known = dict(known)
+        self._listener = on_validator
+
+    def drop_validators(self, spec: RemoteFileSpec) -> None:
+        self.dropped += 1
+        self._listener = None
+
+    async def fetch(self, spec: RemoteFileSpec, part: int, offset: int, length: int) -> bytes:
+        data = await super().fetch(spec, part, offset, length)
+        if part not in self.known:
+            self.known[part] = f"v{part}"
+            if self._listener is not None:
+                self._listener(part, self.known[part])
+        return data

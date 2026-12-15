@@ -99,7 +99,7 @@ def test_a_closed_subscription_no_longer_receives_from_the_bus():
 
 def test_replayed_history_comes_from_the_rows():
     def row(path, state, size=None, why=None):
-        return EntryRow(1, path, state, size, size, why, 0.0, None)
+        return EntryRow(1, path, state, size, size, why, 0.0, None, path)
 
     bus = EventBus.replayed([row("a", "complete", 5), row("b", "failed", why="bad"), row("c", "complete", 7)],
                             [PartRow(1, "p.002", "not authentic")])

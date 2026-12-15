@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 import time
 
 import pytest
@@ -89,3 +90,11 @@ def test_taking_a_held_lock_again_is_an_error(path):
     with pytest.raises(RuntimeError):
         lock.acquire(False, 0)
     lock.release()
+
+
+def test_the_lock_of_this_platform_is_the_one_under_test():
+    from remotefilesystem.cache import _oslock
+    if sys.platform == "win32":
+        assert hasattr(_oslock, "_kernel32"), "LockFileEx is the lock on Windows"
+    else:
+        assert hasattr(_oslock, "fcntl"), "flock is the lock elsewhere"

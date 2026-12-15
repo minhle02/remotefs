@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from ._events import Delete, Expire
+from ._names import long_path
 from ._oslock import FileLock
 from ._states import Absent
 
@@ -54,8 +55,8 @@ def sweep_remote(remote: RemoteCache, now: float) -> SweepReport:
         if info.state == "complete":
             folder = remote.version_folder(info.version)
             for name in ("download", "spool"):
-                if (folder / name).exists():
-                    shutil.rmtree(folder / name, ignore_errors=True)
+                if long_path(folder / name).exists():
+                    shutil.rmtree(long_path(folder / name), ignore_errors=True)
                     report.leftovers_deleted += 1
     _delete_old_plain(remote, now, report)
     _delete_orphans(remote, report)
@@ -74,7 +75,10 @@ def _delete_old_plain(remote: RemoteCache, now: float, report: SweepReport) -> N
             continue
         try:
             for row in old:
-                remote.plain_path(info.version, row.path, make_parents=False).unlink(missing_ok=True)
+                try:
+                    long_path(remote.plain_path(info.version, row.path, make_parents=False)).unlink(missing_ok=True)
+                except PermissionError:      # Windows: a consumer holds the file open; try at the next sweep
+                    continue
                 db.clear_plain(info.version, row.path)
                 report.plain_deleted += 1
         finally:
@@ -93,9 +97,9 @@ def _delete_orphans(remote: RemoteCache, report: SweepReport) -> None:
             continue
         try:
             if child.is_dir():
-                shutil.rmtree(child, ignore_errors=True)
+                shutil.rmtree(long_path(child), ignore_errors=True)
                 report.orphans_deleted += 1
-            elif not remote.version_folder(version).exists():
+            elif not long_path(remote.version_folder(version)).exists():
                 child.unlink(missing_ok=True)
                 report.orphans_deleted += 1
         finally:

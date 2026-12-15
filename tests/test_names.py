@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -55,3 +57,70 @@ def test_safe_join_refuses_a_path_that_leaves(tmp_path):
     assert safe_join(tmp_path, "a/b") == tmp_path / "a/b"
     with pytest.raises(ValueError):
         safe_join(tmp_path, "../x")
+
+
+# --- disk names: one rule on every OS (phase 06 section 3.1) ------------------------------------
+
+from remotefilesystem.cache import disk_path, long_path  # noqa: E402
+from remotefilesystem.cache._names import disk_segment, portable  # noqa: E402
+
+
+@pytest.mark.parametrize("segment", ["a:b.txt", "x.", "x ", "aux.log", "Com1", "NUL", "lpt9.tar.gz", "a\tb",
+                                     "a<b", 'a"b', "a|b", "a?b", "a*b", "a\\b", "a\x00b", "x" * 121])
+def test_a_segment_windows_refuses_is_not_portable_and_gets_a_clean_hashed_name(segment):
+    assert not portable(segment)
+    name = disk_segment(segment)
+    assert portable(name) and name != segment and HASHED.match(name), name
+    assert len(name) <= 120
+
+
+@pytest.mark.parametrize("segment", ["app.log", "a b.txt", "é.txt", "x" * 120, "com10", "console.txt",
+                                     "a.b.c", ".hidden", "x~12345678", "auxiliary.log"])
+def test_a_portable_segment_is_unchanged(segment):
+    assert portable(segment) and disk_segment(segment) == segment
+
+
+def test_two_segments_that_clean_alike_stay_apart_even_a_device_name():
+    assert disk_segment("aux.log") != disk_segment("_aux.log") != disk_segment("Aux.log")
+    assert disk_segment("a:b") != disk_segment("a?b")
+
+
+def test_disk_path_is_stable_and_cleans_each_segment_only():
+    entry = "android/aux.log/a:b.txt/ok.txt"
+    first = disk_path(entry)
+    assert first == disk_path(entry)
+    head, middle, tail, ok = first.split("/")
+    assert head == "android" and ok == "ok.txt" and middle != "aux.log" and tail != "a:b.txt"
+    assert disk_path("plain/path.txt") == "plain/path.txt"
+
+
+def test_a_path_that_leaves_stays_visible_to_safe_join(tmp_path):
+    assert disk_path("a/../b") == "a/../b"
+    with pytest.raises(ValueError):
+        safe_join(tmp_path, disk_path("../x"))
+
+
+def test_long_path_is_the_path_itself_off_windows(tmp_path, monkeypatch):
+    monkeypatch.setattr("sys.platform", "linux")
+    assert long_path(tmp_path / "a") == tmp_path / "a"
+    assert long_path("rel/x") == Path("rel/x")
+
+
+def test_long_path_prefixes_on_windows_only(monkeypatch):
+    # The logic runs here with ``sys.platform`` patched; on the Windows runner ``test_long_path_works_for_real`` runs it.
+    monkeypatch.setattr("sys.platform", "win32")
+    assert str(long_path("/c/dir/x.txt")) == "\\\\?\\\\c\\dir\\x.txt"
+    already = long_path("/c/dir")
+    assert long_path(already) == already
+    assert str(long_path("//server/share/x")) == "\\\\?\\UNC\\server\\share\\x"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the long path prefix is for Windows")
+def test_long_path_works_for_real(tmp_path):
+    deep = tmp_path.joinpath(*["d" * 50] * 8)            # well over 260 characters
+    target = long_path(deep) / "f.txt"
+    assert str(target).startswith("\\\\?\\")
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"x")
+    assert target.stat().st_size == 1 and long_path(target).is_file()
+    assert long_path(long_path(deep)) == long_path(deep)

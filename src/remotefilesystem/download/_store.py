@@ -9,6 +9,8 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import BinaryIO
 
+from remotefilesystem.cache._names import long_path
+
 from ._plan import Chunk, ChunkPlan
 
 _CHUNK_NAME = re.compile(r"chunk-\d+-\d+\.data")
@@ -24,12 +26,13 @@ class ChunkStore:
     """
 
     def __init__(self, folder: Path, plan: ChunkPlan, max_open: int = 8) -> None:
-        self.folder = Path(folder)
+        self.folder = long_path(folder)
         self.plan = plan
         self.folder.mkdir(parents=True, exist_ok=True)
         self._max_open = max_open
         self._lock = threading.Lock()
         self._done: set[int] = set()
+        self._discarded = False
         self._handles: OrderedDict[int, BinaryIO] = OrderedDict()
 
     def path(self, chunk: Chunk) -> Path:
@@ -74,8 +77,11 @@ class ChunkStore:
         temporary = path.with_name(path.name + _PART_SUFFIX)
         with open(temporary, "wb") as file:
             file.write(data)
-        os.replace(temporary, path)
         with self._lock:
+            if self._discarded:             # a write that was in flight when ``discard`` ran
+                temporary.unlink(missing_ok=True)
+                return
+            os.replace(temporary, path)
             self._done.add(chunk.index)
 
     def read(self, chunk: Chunk, offset: int, size: int) -> bytes:
@@ -101,6 +107,12 @@ class ChunkStore:
                 if entry.is_file() and (_CHUNK_NAME.fullmatch(entry.name)
                                         or entry.name.endswith(_PART_SUFFIX)):
                     os.unlink(entry.path)
+
+    def discard(self) -> None:
+        """Delete every chunk and accept no more: for a remote file that changed."""
+        with self._lock:
+            self._discarded = True
+        self.delete_all()
 
     def close(self) -> None:
         """Close the open file handles. The store can still be used after."""

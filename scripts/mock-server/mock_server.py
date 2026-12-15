@@ -12,12 +12,17 @@ In pytest, run it in the test's process:
         httpx.get(server.url + "/plain-log/app.log", headers={"Range": "bytes=0-99"})
         server.settings.drop_rate = 0.5      # change the faults while it runs
         server.stats.snapshot()              # what was served
+        server.replace_file("plain-log/app.log", b"new bytes")   # a file that changes under it
 
 Endpoints:
     GET, HEAD /<path>     the file; the query string is ignored (like a signed URL)
     GET  /_stats          requests served so far
     POST /_stats/reset
     GET, PUT /_settings   the speed and faults; PUT takes a JSON object of fields
+
+Validators: each answer has an ``ETag`` and a ``Last-Modified``. ``etag`` in the settings is
+``"strong"``, ``"weak"`` or ``"none"``; ``last_modified`` False leaves the header out. A request with
+``If-Range`` that does not match gets the whole file, as RFC 9110 says.
 """
 
 from __future__ import annotations
@@ -27,6 +32,7 @@ import asyncio
 from collections.abc import Callable
 import email.utils
 import logging
+import os
 import random
 import re
 import threading
@@ -53,6 +59,8 @@ class Settings:
     drop_rate: float = 0.0        # chance that a body stops partway and the connection closes
     token: str | None = None      # if set, requests need "Authorization: Bearer <token>"
     block_size: int = 64 * 1024   # bytes written at a time
+    etag: str = "strong"          # "strong", "weak" (W/"..."), or "none": no ETag header
+    last_modified: bool = True    # False: no Last-Modified header
 
 
 class Stats:
@@ -163,6 +171,8 @@ def create_app(root: Path, settings: Settings | None = None, stats: Stats | None
     app = FastAPI(title="Remote File System mock server", docs_url="/_docs", redoc_url=None)
     app.state.settings, app.state.stats = settings, stats
     buckets: dict[str, TokenBucket] = {}   # made in the server's event loop
+    generations: dict[Path, int] = {}      # how often ``replace_file`` changed a file
+    app.state.root, app.state.generations = root, generations
 
     def total_bucket() -> TokenBucket:
         if "total" not in buckets:
@@ -195,7 +205,8 @@ def create_app(root: Path, settings: Settings | None = None, stats: Stats | None
     @app.api_route("/{path:path}", methods=["GET", "HEAD"])
     async def serve(path: str, request: Request) -> Response:
         record = stats.add({"method": request.method, "path": "/" + path,
-                            "range": request.headers.get("range"), "status": 0,
+                            "range": request.headers.get("range"),
+                            "if_range": request.headers.get("if-range"), "status": 0,
                             "first": None, "last": None, "bytes_sent": 0, "dropped": False})
 
         def reply(status: int, headers: dict | None = None) -> Response:
@@ -214,13 +225,21 @@ def create_app(root: Path, settings: Settings | None = None, stats: Stats | None
 
         info = file.stat()
         size = info.st_size
-        etag = f'"{size:x}-{info.st_mtime_ns:x}"'
+        etag = f'"{size:x}-{info.st_mtime_ns:x}-{generations.get(file, 0):x}"'
         modified = email.utils.formatdate(info.st_mtime, usegmt=True)
-        headers = {"Accept-Ranges": "bytes", "ETag": etag, "Last-Modified": modified}
+        headers = {"Accept-Ranges": "bytes"}
+        matching = []                      # what ``If-Range`` may hold; a weak ETag never matches
+        if settings.etag != "none":
+            headers["ETag"] = f"W/{etag}" if settings.etag == "weak" else etag
+        if settings.etag == "strong":
+            matching.append(etag)
+        if settings.last_modified:
+            headers["Last-Modified"] = modified
+            matching.append(modified)
 
         if_range = request.headers.get("if-range")
         range_header = request.headers.get("range")
-        if if_range and if_range not in (etag, modified):
+        if if_range and if_range not in matching:
             range_header = None            # the file changed: send all of it
         try:
             wanted = parse_range(range_header, size)
@@ -276,6 +295,7 @@ class MockServer:
                  seed: int | None = None, **settings) -> None:
         self.settings = Settings(**settings)
         self.stats = Stats()
+        self.root = Path(root).resolve()
         self.app = create_app(root, self.settings, self.stats, seed)
         self._server = uvicorn.Server(uvicorn.Config(
             self.app, host=host, port=port, log_level="warning", lifespan="off"))
@@ -293,6 +313,19 @@ class MockServer:
         host, port = self._server.servers[0].sockets[0].getsockname()[:2]
         self.url = f"http://{host}:{port}"
         return self
+
+    def replace_file(self, relative: str, data: bytes) -> None:
+        """Change a served file: its bytes, its ETag and its Last-Modified, whatever the clock says."""
+        file = (self.root / relative).resolve()
+        if not file.is_relative_to(self.root):
+            raise ValueError("the path leaves the folder")
+        old = file.stat().st_mtime_ns if file.exists() else time.time_ns()
+        temporary = file.with_name(file.name + ".replace")
+        temporary.write_bytes(data)
+        os.utime(temporary, ns=(old + 10_000_000_000, old + 10_000_000_000))   # 10 s on: a new HTTP date
+        os.replace(temporary, file)
+        generations = self.app.state.generations
+        generations[file] = generations.get(file, 0) + 1
 
     def stop(self) -> None:
         if self._thread:

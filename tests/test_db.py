@@ -19,7 +19,7 @@ def test_the_schema_is_made_and_wal_is_on(tmp_path):
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert {"meta", "versions", "entries", "failed_parts"} <= tables
     assert conn.execute("PRAGMA journal_mode").fetchone() == ("wal",)
-    assert conn.execute("SELECT value FROM meta WHERE key='schema'").fetchone() == ("1",)
+    assert conn.execute("SELECT value FROM meta WHERE key='schema'").fetchone() == ("2",)
     conn.close()
     db.close()
 

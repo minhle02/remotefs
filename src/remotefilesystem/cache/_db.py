@@ -9,7 +9,9 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-SCHEMA = "1"
+from ._names import disk_path
+
+SCHEMA = "2"
 
 _TABLES = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -30,6 +32,7 @@ CREATE TABLE IF NOT EXISTS entries (
     why          TEXT,
     last_access  REAL NOT NULL,
     plain_access REAL,
+    disk_path    TEXT NOT NULL,
     PRIMARY KEY (version, path)
 );
 CREATE TABLE IF NOT EXISTS failed_parts (
@@ -63,6 +66,7 @@ class EntryRow:
     why: str | None
     last_access: float
     plain_access: float | None
+    disk_path: str
 
 
 @dataclass(frozen=True)
@@ -73,7 +77,7 @@ class PartRow:
 
 
 _VERSION = "version, state, why, created, completed, last_access"
-_ENTRY = "version, path, state, size, stored_size, why, last_access, plain_access"
+_ENTRY = "version, path, state, size, stored_size, why, last_access, plain_access, disk_path"
 
 
 def _is_busy(error: sqlite3.Error) -> bool:
@@ -205,11 +209,11 @@ class Database:
                      stored_size: int | None = None, why: str | None = None) -> None:
         """Insert or replace the row of an entry; the plain copy's access is kept."""
         self._run(
-            "INSERT INTO entries (version, path, state, size, stored_size, why, last_access) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(version, path) DO UPDATE SET "
+            "INSERT INTO entries (version, path, state, size, stored_size, why, last_access, disk_path) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(version, path) DO UPDATE SET "
             "state=excluded.state, size=excluded.size, stored_size=excluded.stored_size, "
-            "why=excluded.why, last_access=excluded.last_access",
-            (version, path, state, size, stored_size, why, now))
+            "why=excluded.why, last_access=excluded.last_access, disk_path=excluded.disk_path",
+            (version, path, state, size, stored_size, why, now, disk_path(path)))
 
     def delete_entry(self, version: int, path: str) -> None:
         self._run("DELETE FROM entries WHERE version=? AND path=?", (version, path))

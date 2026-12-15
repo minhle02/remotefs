@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 from typing import BinaryIO, Protocol
 
+from remotefilesystem.cache._names import long_path
+
 
 class LeafStore(Protocol):
     """One ``.zst`` per leaf. Each path is used by one sink at a time."""
@@ -29,7 +31,7 @@ class FolderStore:
     """``root/<path>.zst.part`` while written, ``root/<path>.zst`` once committed."""
 
     def __init__(self, root: Path) -> None:
-        self.root = Path(root)
+        self.root = long_path(root)
 
     def _target(self, path: str) -> Path:
         target = self.root / f"{path}.zst"

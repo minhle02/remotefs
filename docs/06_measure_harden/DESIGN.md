@@ -1,6 +1,6 @@
 # Phase 06: measure and harden — design
 
-**Status:** proposed (slim). Phase 06 of [INTENT.md §9](../INTENT.md#9-order-of-work).
+**Status:** built on macOS: 776 tests (69 new, 4 Windows-only skipped), mypy clean on darwin and win32, wheels checked; Windows awaits its first CI run. See §8. Phase 06 of [INTENT.md §9](../INTENT.md#9-order-of-work).
 Requirements: R-NF-1 (platforms and wheels), INTENT §6.1 (measured once, on a
 real bug report), and two limits left by earlier phases: Windows (phase 04 §7)
 and a remote file that changes (phase 01 §7). The rest of the earlier limits
@@ -301,3 +301,28 @@ From the full phase 06 plan and the earlier phases' limits:
 - Fetching only the byte ranges a filter needs, and a priority for a leaf a
   reader waits for (INTENT §8.2); a size quota (R-RET-2); re-transcoding a
   leaf found damaged on read.
+
+## 8. As built
+
+| # | Difference | Why |
+|---|---|---|
+| 1 | Validators go through `fetcher.use_validators(spec, known, on_validator)` and `drop_validators(spec)`, keyed by `(spec.id, spec.version, part)`; the downloader checks for them with `getattr` | One fetcher serves many specs; a constructor callback cannot know its downloader, and a new version must not inherit an old validator |
+| 2 | `disk_segment` adds a hash also when `clean_name` only prefixes `_` (`aux.log`); `""`, `.`, `..` pass through so `safe_join` still refuses them | `aux.log` and `_aux.log` would meet |
+| 3 | `ChunkStore.discard()`: deletes everything and refuses later writes; `validators.json` is written through `validators.json.part` | A write in flight could land after the delete |
+| 4 | No CI badge in the README; a CI paragraph instead | — |
+| 5 | `check_wheels.py` checks Python 3.12 and 3.13 | The CI matrix |
+| 6 | The sweep keeps a plain copy it cannot delete (`PermissionError`) and goes on | On Windows an open copy crashed the whole sweep |
+| 7 | `measure.py` makes fixtures in a subprocess; M4 is the growth of the peak RSS since just before `open`; M1 is n/a on a fixture; `--workers`, `--log-size` added | Fixture making would hide the growth |
+| 8 | `long_path` is applied in the constructors of `ChunkStore`, `FolderStore` and the transcode context; `VersionBuild.download_dir` / `spool_dir` and `materialize` give normal paths | One place per owner |
+
+First fixture run (`RESULTS.md`): M1 19.6 MB/s (the mock server's limit), M3
+0.7 s, M4 255 MiB for 96 MiB of leaves in a solid 7z: close to the 300 MiB
+target, and it seems to grow with the solid block. The real run decides
+whether the follow-up of M4 (find the holder, or a `7z` subprocess) comes next.
+
+Risks for the first Windows run: `MockServer.replace_file` may meet a file
+the server still holds; a leaf replaced while a `LeafStream` holds it; the
+database and lock files are not under `long_path` (they sit at the top of the
+remote folder, short); `tmp_path` clean-up with files open; one lock-timeout
+test has a 1.5 s upper bound.
+

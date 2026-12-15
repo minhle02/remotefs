@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import multiprocessing
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -28,6 +29,7 @@ from remotefilesystem.errors import FetchError
 from remotefilesystem.spec import Part
 
 CHUNK = 16 * 1024
+SPAWN_SLOW = 3.0 if sys.platform == "win32" else 1.0     # a spawned process starts more slowly on Windows
 
 
 def api_settings(**changes: Any) -> Settings:
@@ -228,15 +230,15 @@ class ChildOpen:
     ready: Any
     answers: Any
 
-    def started(self, timeout: float = 30) -> None:
+    def started(self, timeout: float = 30 * SPAWN_SLOW) -> None:
         """Wait until the child has had its first event: it holds the writer lock by now."""
         assert self.ready.wait(timeout)
 
-    def result(self, timeout: float = 60) -> tuple[bool, list[str], str, int]:
+    def result(self, timeout: float = 60 * SPAWN_SLOW) -> tuple[bool, list[str], str, int]:
         try:
             return self.answers.get(timeout=timeout)
         finally:
-            self.process.join(15)
+            self.process.join(15 * SPAWN_SLOW)
             if self.process.is_alive():
                 self.process.kill()
                 self.process.join(5)

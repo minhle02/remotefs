@@ -245,3 +245,97 @@ def test_plain_path_makes_the_parents_and_refuses_an_escape(remote):
         assert target.parent.is_dir()
         with pytest.raises(ValueError):
             remote.plain_path(1, "../../x")
+
+
+# --- names Windows refuses, long paths and the schema (phase 06 sections 3.1 and 3.2) ----------
+
+import sqlite3  # noqa: E402
+
+from remotefilesystem.cache import disk_path, long_path  # noqa: E402
+
+LONG = "/".join(["segment-" + "s" * 90] * 3) + "/deep.txt"        # 300 characters and more
+AWKWARD = ["aux.log", "a:b.txt", "x.", "dir/Com1.txt", "dir/x ", "q?.txt", "t\tab", LONG]
+
+
+def test_leaves_with_awkward_names_are_stored_and_read_back_by_their_exact_paths(remote):
+    with remote.begin(1) as build:
+        for path in AWKWARD:
+            write_leaf(build, path, path.encode()[:50])
+        build.finish()
+    assert len(LONG) >= 300
+    assert sorted(e.path for e in remote.entries(1)) == sorted(AWKWARD)
+    for path in AWKWARD:
+        row = remote.db.entry(1, path)
+        assert row is not None and row.state == "complete" and row.disk_path == disk_path(path)
+        assert long_path(remote.leaf_path(1, path)).read_bytes() == path.encode()[:50]
+    names = [p.name for p in long_path(remote.version_folder(1) / "store").rglob("*") if p.is_file()]
+    assert len(names) == len(AWKWARD)
+    assert not any(set(':<>"|?*\t') & set(name) or name.endswith(".") for name in names), names
+
+
+def test_a_resume_finds_awkward_names_by_their_exact_paths(remote):
+    with remote.begin(1) as build:
+        for path in AWKWARD:
+            write_leaf(build, path)
+    with remote.begin(1) as build:
+        assert build.resumed
+        assert all(build.store.is_complete(path) for path in AWKWARD)
+        assert sorted(e.path for e in remote.entries(1)) == sorted(AWKWARD)
+        assert all(long_path(remote.leaf_path(1, path)).is_file() for path in AWKWARD)
+
+
+def test_retention_deletes_awkward_plain_copies_and_the_version(tmp_path, clock):
+    remote = RemoteCache(tmp_path / "plain-days", CacheSettings(clock=clock, plain_days=1, lock_timeout=0.3))
+    with remote.begin(1) as build:
+        for path in AWKWARD:
+            write_leaf(build, path)
+        build.finish()
+    for path in AWKWARD:
+        plain = long_path(remote.plain_path(1, path))
+        plain.write_bytes(b"plain")
+        remote.touch_plain(1, path)
+    clock.advance(days=2)
+    report = remote.sweep()
+    assert report.plain_deleted == len(AWKWARD) and report.versions_deleted == 0
+    assert not any(long_path(remote.plain_path(1, p, make_parents=False)).exists() for p in AWKWARD)
+    clock.advance(days=2)
+    assert remote.sweep().versions_deleted == 1
+    assert not long_path(remote.version_folder(1)).exists()
+    remote.close()
+
+
+def _make_schema_1(folder: Path) -> None:
+    """A phase 04 database (schema 1, no ``disk_path``) with a version folder."""
+    folder.mkdir(parents=True)
+    conn = sqlite3.connect(folder / ".rfs-cache.sqlite3")
+    conn.executescript("""
+        CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        INSERT INTO meta VALUES ('schema', '1');
+        CREATE TABLE versions (version INTEGER PRIMARY KEY, state TEXT NOT NULL, why TEXT,
+                               created REAL NOT NULL, completed REAL, last_access REAL NOT NULL);
+        CREATE TABLE entries (version INTEGER NOT NULL, path TEXT NOT NULL, state TEXT NOT NULL,
+                              size INTEGER, stored_size INTEGER, why TEXT, last_access REAL NOT NULL,
+                              plain_access REAL, PRIMARY KEY (version, path));
+        CREATE TABLE failed_parts (version INTEGER NOT NULL, name TEXT NOT NULL, why TEXT NOT NULL,
+                                   PRIMARY KEY (version, name));
+        INSERT INTO versions VALUES (1, 'complete', NULL, 1.0, 2.0, 2.0);
+        INSERT INTO entries VALUES (1, 'old.txt', 'complete', 3, 3, NULL, 2.0, NULL);
+    """)
+    conn.commit()
+    conn.close()
+    (folder / "v1" / "store").mkdir(parents=True)
+    (folder / "v1" / "store" / "old.txt.zst").write_bytes(b"old")
+
+
+def test_a_schema_1_database_is_damaged_and_is_rebuilt(tmp_path, clock):
+    folder = tmp_path / "old"
+    _make_schema_1(folder)
+    cache = RemoteCache(folder, CacheSettings(clock=clock, lock_timeout=0.3))
+    try:
+        assert cache.state(1) is None and cache.serving() is None and cache.entries(1) == []
+        assert not (folder / "v1").exists()
+        with cache.begin(1) as build:
+            write_leaf(build, "aux.log")
+        assert [e.disk_path for e in cache.entries(1)] == [disk_path("aux.log")]
+    finally:
+        cache.close()
