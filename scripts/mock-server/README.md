@@ -20,6 +20,14 @@ uv run scripts/mock-server/make_fixtures.py --log-size 64MiB   # big, for timing
 | `bugreport-7z-split-enc` | `bugreport.7z.001.enc` … `.003.enc`: the split 7z with each part encrypted on its own (AES-256-GCM, `nonce \| ciphertext \| tag`, key in `manifest.json`) |
 | `bugreport-broken-tar-gz` | Holds `android/broken.7z.001` without parts 2 and 3 |
 | `plain-log` | `app.log`, not an archive |
+| `nested-deep` | A 7z holding a zip, tar.gz, 7z ... 9 archives deep: the 9th is stored as a leaf |
+| `nested-sets` | A tar.gz of inner part sets: out of order, a spanned zip, a missing part (fails), a `.z01` with no `.zip` (fails), a zip alone, rotated text logs |
+| `fake-archives` | A zip of `notreally.zip` (text), `cut.7z` (a 7z cut in half), `empty.tar.gz` |
+| `bugreport-zip-split-enc` | A zip, raw split in 3, each part encrypted on its own (as `bugreport-7z-split-enc`) |
+| `bugreport-zip-split-enc-part2-tampered`, `-part3-tampered` | The same with one ciphertext byte of part 2, or of part 3 (the central directory), flipped; `tampered_part` in the manifest |
+| `bugreport-7z-split-enc-part2-tampered` | `bugreport-7z-split-enc` with part 2 tampered |
+| `unsafe-names` | A tar with `../evil`, `/abs`, `C:/x`, `a//b/./c`, `dup.txt` twice, `Log.txt` and `log.txt` |
+| `inner-password` | A zip holding `secret.7z` (password `secret`, in `inner_password`) and `plain.txt` |
 
 Every bug report holds the same tree:
 

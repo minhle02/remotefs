@@ -122,7 +122,7 @@ def test_encrypted_parts_with_random_access_list_before_the_download_ends(tmp_pa
         assert decryptor.threads_of("read") == {me}
         assert decryptor.decryptions == []  # nothing verified yet
         session.wait(30)
-        plaintext.verify()  # passes after the last chunk
+        assert plaintext.verify() == []  # passes after the last chunk
         assert sorted(decryptor.decryptions) == [part.name for part in spec.parts]
         plaintext.close()
         assert not (tmp_path / "spool").exists()

@@ -6,11 +6,11 @@ import bisect
 import io
 import itertools
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Sequence
 from pathlib import Path
 from typing import BinaryIO, Protocol
 
-from remotefilesystem.errors import DecryptError
+from remotefilesystem.errors import Cancelled, DecryptError
 from remotefilesystem.spec import RemoteFileSpec
 
 from ._decrypt import (
@@ -73,8 +73,8 @@ class RangePiece(io.RawIOBase):
         return len(data)
 
 
-class _PlainPiece:
-    """A plain part of the remote file, as a piece."""
+class PlainPiece:
+    """A plain part of the remote file, or a spooled file, as a piece."""
 
     def __init__(self, source: BinaryIO, start: int, size: int) -> None:
         self._range = RangePiece(source, start, size)
@@ -82,6 +82,21 @@ class _PlainPiece:
 
     def read(self, offset: int, length: int) -> bytes:
         return self._range.pread(offset, length)
+
+
+class UnreadablePiece:
+    """A part that is not authentic: a hole. Its range is there, but every read of it fails.
+
+    ``PlainPartsFile`` never crosses the edge of a piece in one call, so a
+    buffered read-ahead of what comes before the hole never touches it.
+    """
+
+    def __init__(self, name: str, size: int) -> None:
+        self._name = name
+        self.size = size
+
+    def read(self, offset: int, length: int) -> bytes:
+        raise DecryptError(f"{self._name}: not authentic")
 
 
 class _EncryptedPiece:
@@ -106,7 +121,7 @@ class _EncryptedPiece:
 class PlainPartsFile(io.RawIOBase):
     """The plaintext of every part, joined: a seekable file."""
 
-    def __init__(self, pieces: list[_Piece]) -> None:
+    def __init__(self, pieces: Sequence[_Piece]) -> None:
         super().__init__()
         self._pieces = pieces
         self._starts = [0, *itertools.accumulate(piece.size for piece in pieces)]
@@ -157,31 +172,70 @@ class PlainPartsFile(io.RawIOBase):
         return self._position
 
 
+class HoleTolerantReader(io.BufferedReader):
+    """A buffered read of a ``PlainPartsFile`` that gives what comes before a hole.
+
+    A plain ``BufferedReader.read(n)`` that meets a hole after some bytes
+    raises and the bytes are lost. Here the bytes are returned (a short read,
+    which every reader accepts) and the next read raises ``DecryptError``. So a
+    reader that asks for a large block (``py7zr`` asks for megabytes) still
+    gets everything before the hole, and what it decodes from it.
+    """
+
+    def read(self, size: int | None = -1) -> bytes:
+        if size is None or size < 0:
+            return super().read()
+        chunks: list[bytes] = []
+        remaining = size
+        while remaining > 0:
+            try:
+                block = self.read1(remaining)
+            except DecryptError:
+                if chunks:
+                    break
+                raise
+            if not block:
+                break
+            chunks.append(block)
+            remaining -= len(block)
+        return b"".join(chunks)
+
+
 class Plaintext:
     """The plaintext of a remote file, for the readers.
 
     ``file`` is seekable. ``part_sizes`` are the plaintext sizes of the parts
-    (a spanned zip needs them). With ``random_access``, ``file`` may be read
-    while the download runs, what it gives is not yet verified, and
-    ``verify()`` must be run (on a thread of its own): it returns when every
-    encrypted part has passed ``finish`` and raises ``DecryptError`` for the
-    first that does not. Without it, ``file`` holds verified bytes only and
-    ``verify()`` returns at once. ``close()`` closes the files; deleting the
-    spool is the caller's.
+    (a spanned zip needs them). ``failed`` are the indexes of the parts known
+    not to be authentic when it was opened: their range is a hole, and a read
+    that needs a byte of it raises ``DecryptError``.
+
+    With ``random_access``, ``file`` may be read while the download runs, what
+    it gives is not yet verified, and ``verify()`` must be run (on a thread of
+    its own): it returns when every encrypted part has been checked, with the
+    indexes of those that are not authentic (it does not stop at the first).
+    Without it, ``file`` holds verified bytes only and ``verify()`` returns
+    ``[]`` at once. ``close()`` closes the files; deleting the spool is the
+    caller's.
     """
 
     def __init__(self, file: BinaryIO, part_sizes: list[int], random_access: bool,
-                 verify: Callable[[], None] | None = None,
-                 closers: list[Callable[[], None]] | None = None) -> None:
+                 verify: Callable[[Callable[[], bool] | None], list[int]] | None = None,
+                 closers: list[Callable[[], None]] | None = None,
+                 failed: list[int] | None = None) -> None:
         self.file = file
         self.part_sizes = part_sizes
         self.random_access = random_access
+        self.failed = failed or []
         self._verify = verify
         self._closers = closers or []
 
-    def verify(self) -> None:
-        if self._verify is not None:
-            self._verify()
+    def verify(self, cancelled: Callable[[], bool] | None = None) -> list[int]:
+        """Check every encrypted part; the indexes of those not authentic, in order.
+
+        A hook error that is not about authenticity (a failed download) raises.
+        ``cancelled`` is asked between blocks: when it says True, ``Cancelled`` is raised.
+        """
+        return self._verify(cancelled) if self._verify is not None else []
 
     def close(self) -> None:
         self.file.close()
@@ -214,47 +268,75 @@ def copy_in_blocks(source: io.RawIOBase | BinaryIO, target: BinaryIO) -> int:
 
 
 def decrypt_parts(source: BinaryIO, spec: RemoteFileSpec, decryptor: FileDecryptor | None,
-                  spool: Path) -> list[int]:
-    """Write the plaintext of every part, in order, to ``spool``. Returns the plain sizes.
+                  spool: Path) -> tuple[list[int], list[int]]:
+    """Write the plaintext of every part, in order, to ``spool``.
 
-    An encrypted part passes through a ``DecryptingReader``, so ``DecryptError``
-    ends it; a plain part is copied as it is.
+    Returns the plain sizes and the indexes of the parts that are not authentic.
+    An encrypted part passes through a ``DecryptingReader``; if it raises
+    ``DecryptError`` the part is noted (its size is the bytes ``update`` gave),
+    and the next one goes on. A plain part is copied as it is.
     """
     sizes: list[int] = []
+    failed: list[int] = []
     with open(spool, "wb") as out:
-        for name, start, part in zip(_part_names(spec), _starts(spec), spec.parts):
+        for i, (name, start, part) in enumerate(zip(_part_names(spec), _starts(spec), spec.parts)):
             piece: io.RawIOBase = RangePiece(source, start, part.size)
             if decryptor is not None and decryptor.plain_name(name) is not None:
-                decryption = guarded(name, "decryption failed",
-                                     lambda name=name: decryptor.decryption(spec, name))  # type: ignore[misc]
+                try:
+                    decryption = guarded(name, "decryption failed",
+                                         lambda name=name: decryptor.decryption(spec, name))  # type: ignore[misc]
+                except DecryptError:
+                    sizes.append(0)
+                    failed.append(i)
+                    continue
                 piece = DecryptingReader(piece, decryption, name)
-            sizes.append(copy_in_blocks(piece, out))
-    return sizes
+            total = 0
+            try:
+                while block := piece.read(BLOCK_SIZE):
+                    out.write(block)
+                    total += len(block)
+            except DecryptError:
+                failed.append(i)
+            sizes.append(total)
+    return sizes, failed
 
 
 def verify_parts(source: BinaryIO, spec: RemoteFileSpec, decryptor: FileDecryptor,
-                 encrypted: list[int]) -> None:
-    """Run ``update`` and ``finish`` over each encrypted part, in order; the plaintext is dropped."""
+                 encrypted: list[int], cancelled: Callable[[], bool] | None = None) -> list[int]:
+    """Run ``update`` and ``finish`` over each encrypted part, in order; the plaintext is dropped.
+
+    Returns the indexes of the parts that are not authentic.
+    """
     names, starts = _part_names(spec), _starts(spec)
+    failed: list[int] = []
     for i in encrypted:
-        decryption = guarded(names[i], "decryption failed",
-                             lambda i=i: decryptor.decryption(spec, names[i]))  # type: ignore[misc]
-        reader = DecryptingReader(RangePiece(source, starts[i], spec.parts[i].size),
-                                  decryption, names[i])
-        while reader.read(BLOCK_SIZE):
-            pass
+        try:
+            decryption = guarded(names[i], "decryption failed",
+                                 lambda i=i: decryptor.decryption(spec, names[i]))  # type: ignore[misc]
+            reader = DecryptingReader(RangePiece(source, starts[i], spec.parts[i].size),
+                                      decryption, names[i])
+            while reader.read(BLOCK_SIZE):
+                if cancelled is not None and cancelled():
+                    raise Cancelled()
+        except DecryptError:
+            failed.append(i)
+    return failed
 
 
 def open_plaintext(open_source: Callable[[], BinaryIO], spec: RemoteFileSpec,
-                   decryptor: FileDecryptor | None, spool: Path) -> Plaintext:
+                   decryptor: FileDecryptor | None, spool: Path,
+                   unreadable: Collection[int] = ()) -> Plaintext:
     """The plaintext of the remote file, for the readers.
 
     ``open_source()`` gives a new file over the downloaded bytes (the session's
     ``open``); each thread that reads gets its own. With no encrypted part, the
     plaintext is the source itself. With random access for every encrypted part,
-    it is read at random, from the download (``Plaintext.verify`` checks it).
+    it is read at random, from the download (``Plaintext.verify`` checks it);
+    the parts in ``unreadable`` (the ones a first ``verify`` found not authentic)
+    are holes, and ``verify`` skips them.
     Otherwise it is decrypted in order into ``spool``, which this returns only once
-    it is all there and checked: ``DecryptError`` is raised from here.
+    it is all there and checked. A part that is not authentic is a hole there
+    too, and is in ``Plaintext.failed``.
     """
     encrypted = _encrypted(spec, decryptor)
     if not encrypted or decryptor is None:
@@ -262,34 +344,51 @@ def open_plaintext(open_source: Callable[[], BinaryIO], spec: RemoteFileSpec,
         return Plaintext(source, [part.size for part in spec.parts], random_access=False)
 
     names, starts = _part_names(spec), _starts(spec)
+    holes = sorted(set(unreadable) & set(encrypted))
     source = open_source()
     try:
         pieces: list[_Piece] = []
         for i, part in enumerate(spec.parts):
             if i not in encrypted:
-                pieces.append(_PlainPiece(source, starts[i], part.size))
+                pieces.append(PlainPiece(source, starts[i], part.size))
                 continue
             ciphertext = Ciphertext(source, starts[i], part.size)
             access = guarded(names[i], "random access failed",
                              lambda i=i, c=ciphertext: decryptor.random_access(spec, names[i], c))  # type: ignore[misc]
             if access is None:
                 break
-            pieces.append(_EncryptedPiece(access, names[i]))
+            if i in holes:
+                pieces.append(UnreadablePiece(names[i], guarded(
+                    names[i], "random access failed", lambda access=access: access.size)))  # type: ignore[misc]
+            else:
+                pieces.append(_EncryptedPiece(access, names[i]))
         else:
-            def verify() -> None:
+            to_check = [i for i in encrypted if i not in holes]
+
+            def verify(cancelled: Callable[[], bool] | None) -> list[int]:
                 checking = open_source()
                 try:
-                    verify_parts(checking, spec, decryptor, encrypted)
+                    return verify_parts(checking, spec, decryptor, to_check, cancelled)
                 finally:
                     checking.close()
 
-            file = io.BufferedReader(PlainPartsFile(pieces), buffer_size=BLOCK_SIZE)
+            file = HoleTolerantReader(PlainPartsFile(pieces), buffer_size=BLOCK_SIZE)
             return Plaintext(file, [piece.size for piece in pieces], random_access=True,
-                             verify=verify, closers=[source.close])
+                             verify=verify, closers=[source.close], failed=holes)
         # Stream: decrypt in order into the spool, once all the bytes are there.
-        sizes = decrypt_parts(source, spec, decryptor, spool)
+        sizes, failed = decrypt_parts(source, spec, decryptor, spool)
         source.close()
     except BaseException:
         source.close()
         raise
-    return Plaintext(open(spool, "rb"), sizes, random_access=False)
+    spooled = open(spool, "rb")
+    if not failed:
+        return Plaintext(spooled, sizes, random_access=False)
+    spool_pieces: list[_Piece] = []
+    position = 0
+    for i, size in enumerate(sizes):
+        spool_pieces.append(UnreadablePiece(names[i], size) if i in failed
+                            else PlainPiece(spooled, position, size))
+        position += size
+    file = HoleTolerantReader(PlainPartsFile(spool_pieces), buffer_size=BLOCK_SIZE)
+    return Plaintext(file, sizes, random_access=False, closers=[spooled.close], failed=failed)

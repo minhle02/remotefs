@@ -10,6 +10,7 @@ from .archives import (
 )
 from .errors import (
     ArchiveError,
+    Cancelled,
     DecryptError,
     DownloadFailed,
     FetchError,
@@ -18,25 +19,36 @@ from .errors import (
     NotEnoughSpace,
     ReadTimeout,
     RemoteFileSystemError,
+    UnsafePath,
     WrongPassword,
 )
+from .events import EntryAdded, EntryCompleted, EntryFailed, PartFailed, TranscodeEvent
 from .spec import Part, RemoteFileSpec
+from .transcode import TranscodeSettings
 
 __all__ = [
     "ArchiveError",
+    "Cancelled",
     "DecryptError",
     "Decryption",
     "DownloadFailed",
+    "EntryAdded",
+    "EntryCompleted",
+    "EntryFailed",
     "FetchError",
     "FileDecryptor",
     "MissingPart",
     "NotAnArchive",
     "NotEnoughSpace",
     "Part",
+    "PartFailed",
     "RandomAccessDecryption",
     "ReadTimeout",
     "RemoteFileSpec",
     "RemoteFileSystemError",
+    "TranscodeEvent",
+    "TranscodeSettings",
+    "UnsafePath",
     "WrongPassword",
     "order_parts",
 ]

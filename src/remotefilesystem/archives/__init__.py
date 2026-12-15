@@ -14,7 +14,7 @@ from ._formats import HEAD_SIZE, Format, detect
 from ._model import ArchiveReader, Entry, Sink, Visitor
 from ._open import open_archive
 from ._partsets import Grouping, PartSet, group_part_sets, order_parts
-from ._plaintext import PlainPartsFile, Plaintext, open_plaintext
+from ._plaintext import PlainPartsFile, PlainPiece, Plaintext, UnreadablePiece, open_plaintext
 
 __all__ = [
     "ArchiveReader",
@@ -29,9 +29,11 @@ __all__ = [
     "HEAD_SIZE",
     "PartSet",
     "PlainPartsFile",
+    "PlainPiece",
     "Plaintext",
     "RandomAccessDecryption",
     "Sink",
+    "UnreadablePiece",
     "Visitor",
     "detect",
     "group_part_sets",

@@ -11,6 +11,7 @@ dependencies = [
     "httpx>=0.29.0",
     "py7zr>=1.1.4",
     "pyzipper>=0.4.0",
+    "zstandard>=0.26.0",
 ]
 
 [build-system]

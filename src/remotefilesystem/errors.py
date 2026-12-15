@@ -36,8 +36,11 @@ class DownloadFailed(RemoteFileSystemError):
 class NotEnoughSpace(RemoteFileSystemError):
     """The disk does not have room for the rest of the download."""
 
-    def __init__(self, needed: int, free: int) -> None:
-        super().__init__(f"not enough disk space: {needed:,} bytes needed, {free:,} free")
+    def __init__(self, needed: int | None = None, free: int | None = None) -> None:
+        if needed is None or free is None:
+            super().__init__("not enough disk space")
+        else:
+            super().__init__(f"not enough disk space: {needed:,} bytes needed, {free:,} free")
         self.needed = needed
         self.free = free
 
@@ -76,3 +79,11 @@ class MissingPart(ArchiveError):
 
 class DecryptError(ArchiveError):
     """The caller's decryption failed: wrong key, not authentic, cut short, or the hook raised."""
+
+
+class UnsafePath(ArchiveError):
+    """An entry name that could leave the store: absolute, ``..``, a drive, a NUL, or empty."""
+
+
+class Cancelled(RemoteFileSystemError):
+    """The work was cancelled by the caller."""

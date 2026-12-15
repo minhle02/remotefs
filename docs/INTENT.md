@@ -123,8 +123,11 @@ the last of part 1. A multipart archive is downloaded and read as one file.
   byte space to each offset: `part_start[disk] + offset`. The central
   directory's own offset is translated the same way.
 - **R-TX-2** Nested archives are extracted to any depth up to a limit (default
-  8). An inner archive that needs seeking (zip, 7z, any part set) is spooled to
-  a temp file, deleted when done; a whole inner tar.gz or tar.xz is streamed.
+  8); an archive past the limit is stored as a leaf. Every inner archive (zip,
+  7z, tar.gz, tar.xz, any part set) is spooled to a temp file, read by a job of
+  the pool (R-NF-2), and deleted when done. Spooling tar too keeps one thread
+  per reader, and nothing below an encrypted entry is read before its
+  `finish` (R-TX-8b).
 - **R-TX-2a** Inside an archive, the parts of an inner part set are found by
   name among the entries of the same folder, and read as one archive once all
   of them are spooled. The parts may come in any order in the outer archive.
@@ -181,17 +184,29 @@ the last of part 1. A multipart archive is downloaded and read as one file.
   only then. With random access (R-TX-8e), it may be read before, but what is
   read from it waits for `finish`.
 - **R-TX-8c** A failed decryption fails that file and all below it
-  (`EntryFailed`). For a part of the remote file, the version fails.
+  (`EntryFailed`); the rest goes on. A part of the remote file that fails is
+  a hole: its bytes are never used, its range reads as an error, and only what
+  needs a byte of it fails (each such leaf `EntryFailed`, the part
+  `PartFailed`). The remote file then completes with failures. If what fails
+  is the archive's index (the last part of a zip or 7z), nothing can be read
+  and the version fails.
+  - The plaintext size of a failed part is the bytes `update` gave. That is
+    exact for a scheme that holds back only a tag (AES-GCM). If `finish`
+    would have given more, the parts after it are misplaced, and what is read
+    from them fails its archive checks: it fails, it is never stored wrong.
 - **R-TX-8d** Without random access, the encrypted parts of the remote file
   are decrypted, in order, as their chunks arrive, into one plaintext file
-  that the readers read once all of it is there. The chunks stay as they were
+  that the readers read once all of it is there. Every part is checked, a
+  failed one does not stop the others; failed parts are holes (R-TX-8c). The chunks stay as they were
   downloaded. The plaintext file is deleted with the chunks (R-DL-8).
 - **R-TX-8e** With random access for every encrypted part, the readers read
   the plaintext straight from the chunks, while they download, and no
   plaintext file is made. Alongside, `update` and `finish` run over each
   encrypted part, in order, to check it. The leaves are written as they come,
-  and complete once every part has passed `finish`. If one fails, they are
-  deleted and the version fails. Random access is used only for the parts of
+  and complete once every part has passed `finish`. If any fails, they are
+  deleted, and the remote file is transcoded once more from the chunks on
+  disk (nothing is downloaded again), with the failed parts as holes
+  (R-TX-8c). Random access is used only for the parts of
   the remote file: an entry inside an archive comes as a stream.
 
 ### 5.3 The cache on disk
@@ -203,6 +218,7 @@ the last of part 1. A multipart archive is downloaded and read as one file.
         download/chunk-<start>-<end>.data  # until transcoded (R-DL-8)
         store/<entry path>.zst    # one per leaf
         plain/<entry path>        # plain copies, only those asked for
+        spool/spool-<n>           # inner archives being read; deleted after
 ```
 
 - **R-CACHE-1** `prefix` and `id` are cleaned to be safe as folder names on every
@@ -251,6 +267,8 @@ the last of part 1. A multipart archive is downloaded and read as one file.
   - `EntryAdded(path, size)` when a leaf to store is found
   - `EntryCompleted(path)` when its `.zst` is whole
   - `EntryFailed(path, why)`
+  - `PartFailed(name, why)` for a part of the remote file that is not
+    authentic (R-TX-8c)
   - `Completed` or `Failed(why)` for the remote file
 - **R-EVT-2** For each entry, `EntryAdded` comes before `EntryCompleted` or
   `EntryFailed`.
@@ -328,7 +346,7 @@ Each phase has its design in `docs/<NN>_<name>/DESIGN.md` ([AGENT.md](AGENT.md))
 | 00 | Mock server and fixtures; the worker pool | test support | Done |
 | [01](01_download/DESIGN.md) | Download: the spec, chunks on disk, fetching by priority, the chunks as one seekable file | R-ID-1a, R-DL-* | Done |
 | [02](02_archive_readers/DESIGN.md) | Archive readers: telling formats apart, zip (with spanned), 7z, tar.gz, tar.xz, part-set names, passwords | R-ID-1b, R-TX-1*, R-TX-5, R-TX-8* | Done |
-| 03 | Transcoder: recursion, filter, nested part sets, spooling, `.zst`, failed and fake archives, safe paths | R-FILTER-1, R-TX-2* to R-TX-4 | Next |
-| 04 | Store: SQLite, version folders, file lock, leases, retention, resuming a transcode | R-CACHE-*, R-LOCK-*, R-RET-*, R-TX-6, R-TX-7 | |
+| [03](03_transcoder/DESIGN.md) | Transcoder: recursion, filter, nested part sets, spooling, `.zst`, failed and fake archives, safe paths | R-FILTER-1, R-TX-2* to R-TX-4, R-TX-8c | Done |
+| 04 | Store: SQLite, version folders, file lock, leases, retention, resuming a transcode | R-CACHE-*, R-LOCK-*, R-RET-*, R-TX-6, R-TX-7 | Next |
 | 05 | Public API: `RemoteFileSystem`, the handle, events, `read`, `stream`, `materialize`, `identity` | R-OPEN-*, R-EVT-*, R-API-* | |
 | 06 | Measure and harden: big fixtures, the throughput of §6.1, Windows | R-NF-*, §6.1 | |
