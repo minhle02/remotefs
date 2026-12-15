@@ -23,12 +23,15 @@ dev = [
     "fastapi>=0.168.0",
     "py7zr>=1.1.4",
     "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
     "uvicorn>=0.56.0",
 ]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["scripts/mock-server"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 
 [tool.mypy]
 mypy_path = "scripts/mock-server"
