@@ -234,3 +234,4 @@ Check on GitHub, by the user (a push of a tag is outward-facing):
 | 7 | Pre-release: the bash pattern `(a\|b\|rc\|dev)[.-]?[0-9]*$` on the tag | Checked: `v0.1.0`, `v1.10.0`, `v0.1.0.post1` are final; `a1`, `b2`, `rc1`, `.dev1` are pre-releases |
 | 8 | The test puts the script module in `sys.modules` before it runs it | A dataclass needs its module there |
 | 9 | `.gitignore` has `dist/` | `uv build` writes there |
+| 10 | One macOS job (Python 3.13), with `timeout-minutes: 30`, in `ci.yml` and `release.yml` | GitHub cancelled queued macOS arm64 jobs for lack of capacity; one job asks for fewer runners. The timeout counts run time only, not the wait in the queue |
