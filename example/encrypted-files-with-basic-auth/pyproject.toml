@@ -1,0 +1,13 @@
+[project]
+name = "example-encrypted-files-with-basic-auth"
+version = "0.1.0"
+description = "Example client: read encrypted remote files behind Basic auth with remotefilesystem"
+requires-python = ">=3.12"
+dependencies = [
+    "remotefilesystem",
+    "httpx>=0.29.0",
+    "pycryptodomex>=3.24.2",
+]
+
+[tool.uv.sources]
+remotefilesystem = { path = "../..", editable = true }

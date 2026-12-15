@@ -1,0 +1,4 @@
+.venv/
+uv.lock
+cache/
+__pycache__/

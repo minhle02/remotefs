@@ -1,0 +1,13 @@
+[project]
+name = "example-encrypted-nested-files-in-multipart-zip-with-basic-auth"
+version = "0.1.0"
+description = "Example client: read nested encrypted files in multipart archives behind Basic auth with remotefilesystem"
+requires-python = ">=3.12"
+dependencies = [
+    "remotefilesystem",
+    "httpx>=0.29.0",
+    "pycryptodomex>=3.24.2",
+]
+
+[tool.uv.sources]
+remotefilesystem = { path = "../..", editable = true }

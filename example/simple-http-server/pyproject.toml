@@ -1,0 +1,12 @@
+[project]
+name = "example-simple-http-server"
+version = "0.1.0"
+description = "Example client: read remote archives over HTTP with remotefilesystem"
+requires-python = ">=3.12"
+dependencies = [
+    "remotefilesystem",
+    "httpx>=0.29.0",
+]
+
+[tool.uv.sources]
+remotefilesystem = { path = "../..", editable = true }

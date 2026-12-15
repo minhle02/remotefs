@@ -7,6 +7,7 @@ from ._handle import Handle, LeafStream
 from ._rfs import RemoteFileSystem
 from ._settings import Settings
 from .archives import (
+    Ciphertext,
     Decryption,
     FileDecryptor,
     RandomAccessDecryption,
@@ -54,6 +55,7 @@ __all__ = [
     "Busy",
     "CacheSettings",
     "Cancelled",
+    "Ciphertext",
     "Closed",
     "Completed",
     "DecryptError",
