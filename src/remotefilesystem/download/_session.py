@@ -93,6 +93,9 @@ class DownloadSession:
             self._loop.call(self._downloader.want(index), timeout)
         except TimeoutError:
             raise ReadTimeout(index, timeout or 0) from None
+        failure = self._downloader.failure
+        if failure is not None and not self.store.has(index):
+            raise failure               # the chunk was there, then deleted by the failure
 
     def __enter__(self) -> DownloadSession:
         return self.start()

@@ -44,7 +44,13 @@ class ChunkFile(io.RawIOBase):
         if not self._store.has(chunk.index):
             self._wait_for(chunk.index)
         count = min(len(buffer), chunk.end + 1 - self._position)
-        data = self._store.read(chunk, self._position - chunk.start, count)
+        try:
+            data = self._store.read(chunk, self._position - chunk.start, count)
+        except KeyError:
+            # The chunks were deleted after the check above (the download failed,
+            # e.g. the remote file changed): wait_for raises the download's own error.
+            self._wait_for(chunk.index)
+            data = self._store.read(chunk, self._position - chunk.start, count)
         memoryview(buffer).cast("B")[:len(data)] = data
         self._position += len(data)
         return len(data)

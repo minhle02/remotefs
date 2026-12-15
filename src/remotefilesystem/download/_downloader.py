@@ -140,6 +140,11 @@ class Downloader:
             await self._pool.stop()
         self._report(force=True)
 
+    @property
+    def failure(self) -> DownloadFailed | NotEnoughSpace | None:
+        """The error that ended the download, if one did."""
+        return self._failure
+
     async def want(self, index: int) -> None:
         """Wait until chunk ``index`` is on disk, fetching it next if it is still queued."""
         future = self._future(index)
