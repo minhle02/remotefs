@@ -63,6 +63,8 @@ class LoopThread:
             await asyncio.gather(*tasks, return_exceptions=True)
 
         asyncio.run_coroutine_threadsafe(cancel_all(), self._loop).result()
+        # ``asyncio.to_thread`` made worker threads: end them with the loop.
+        asyncio.run_coroutine_threadsafe(self._loop.shutdown_default_executor(), self._loop).result()
         self._loop.call_soon_threadsafe(self._loop.stop)
         self._thread.join()
         self._loop.close()

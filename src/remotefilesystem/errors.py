@@ -100,3 +100,50 @@ class InvalidTransition(RemoteFileSystemError):
         super().__init__(f"{state} does not accept {event}")
         self.state = state
         self.event = event
+
+
+class StaleSpec(RemoteFileSystemError):
+    """The spec is older than a complete version of the cache, and ``older_spec`` is ``"error"``."""
+
+    def __init__(self, requested: int, serving: int) -> None:
+        super().__init__(f"version {requested} is older than the cached version {serving}")
+        self.requested = requested
+        self.serving = serving
+
+
+class EntryNotFound(RemoteFileSystemError):
+    """There is no such leaf in this version of the remote file."""
+
+    def __init__(self, path: str, id: str = "") -> None:
+        super().__init__(f"no entry {path!r} in {id}" if id else f"no entry {path!r}")
+        self.path = path
+
+
+class EntryUnavailable(RemoteFileSystemError):
+    """The leaf failed, or the build ended before it was stored. ``why`` names no local path."""
+
+    def __init__(self, path: str, why: str, id: str = "") -> None:
+        super().__init__(f"entry {path!r}{' in ' + id if id else ''} is unavailable: {why}")
+        self.path = path
+        self.why = why
+
+
+class LeafTimeout(RemoteFileSystemError, TimeoutError):
+    """A read waited longer than its timeout for a leaf to be stored."""
+
+    def __init__(self, path: str, timeout: float) -> None:
+        super().__init__(f"entry {path!r} was not stored within {timeout:g} s")
+        self.path = path
+        self.timeout = timeout
+
+
+class LeafDamaged(RemoteFileSystemError):
+    """The stored bytes of a leaf do not decompress (a checksum, or a cut-short frame)."""
+
+    def __init__(self, path: str) -> None:
+        super().__init__(f"the stored copy of {path!r} is damaged")
+        self.path = path
+
+
+class Closed(RemoteFileSystemError):
+    """The ``RemoteFileSystem``, or the handle, was closed."""

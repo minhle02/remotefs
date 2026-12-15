@@ -37,6 +37,7 @@ class RemoteCache:
         self.folder = Path(folder)
         self.settings = settings
         self._db: Database | None = None
+        self._retired: list[Database] = []
         self._db_lock = threading.RLock()
         self._writer_held = False
         self._touched: dict[tuple[str, int, str], float] = {}
@@ -99,11 +100,21 @@ class RemoteCache:
             if lock is not None:
                 lock.release()
 
-    def close(self) -> None:
+    def _reopen(self) -> None:
+        """Open the database again. A thread that holds the old one keeps a working connection:
+        it is closed with ``close``, not here."""
         with self._db_lock:
             if self._db is not None:
-                self._db.close()
+                self._retired.append(self._db)
                 self._db = None
+            self.db
+
+    def close(self) -> None:
+        with self._db_lock:
+            for database in [*self._retired, *([self._db] if self._db is not None else [])]:
+                database.close()
+            self._retired = []
+            self._db = None
 
     # --- what there is ----------------------------------------------------------------
 
@@ -119,6 +130,11 @@ class RemoteCache:
 
     def failed_parts(self, version: int) -> list[PartRow]:
         return self.db.failed_parts(version)
+
+    def has_plain(self, version: int, path: str) -> bool:
+        """True if the database says a plain copy of the leaf was made (``plain_access`` is set)."""
+        row = self.db.entry(version, path)
+        return row is not None and row.plain_access is not None
 
     def touch(self, version: int, path: str) -> None:
         """Note a read of a leaf: its last access and the version's (R-API-6)."""
@@ -159,17 +175,20 @@ class RemoteCache:
 
     # --- building and reading ---------------------------------------------------------
 
-    def begin(self, version: int) -> VersionBuild:
-        """Take the writer lock and start, or resume, building ``version``."""
+    def begin(self, version: int, timeout: float | None = None) -> VersionBuild:
+        """Take the writer lock and start, or resume, building ``version``.
+
+        Waits ``timeout`` seconds for the lock (``lock_timeout`` if None), then ``Busy``.
+        """
         lock = FileLock(self.folder / LOCK_NAME)
         self.folder.mkdir(parents=True, exist_ok=True)
-        if not lock.acquire(shared=False, timeout=self.settings.lock_timeout):
+        wait = self.settings.lock_timeout if timeout is None else timeout
+        if not lock.acquire(shared=False, timeout=wait):
             raise Busy(f"{self.folder.name} is being built by another process")
         self._writer_held = True
         machine: StateMachine | None = None
         try:
-            self.close()                       # open again: it may be damaged
-            self.db
+            self._reopen()                     # open again: it may be damaged
             machine = self.machine(version)
             resumed = not isinstance(machine.state, Absent)
             machine.dispatch(Begin())

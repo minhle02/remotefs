@@ -1,4 +1,4 @@
-"""The events of the transcoder (R-EVT-1). Phase 05 adds the ones of the download."""
+"""The events of a remote file: its download, its transcoding and its end (R-EVT-1)."""
 
 from __future__ import annotations
 
@@ -37,3 +37,26 @@ class PartFailed:
 
 
 TranscodeEvent = EntryAdded | EntryCompleted | EntryFailed | PartFailed
+
+
+@dataclass(frozen=True)
+class Downloading:
+    """Progress of the download, in bytes of the remote file."""
+
+    bytes_done: int
+    bytes_total: int
+
+
+@dataclass(frozen=True)
+class Completed:
+    """The version is complete. The last event of a remote file that was built."""
+
+
+@dataclass(frozen=True)
+class Failed:
+    """The build ended without completing the version. The last event. ``why`` names no local path."""
+
+    why: str
+
+
+Event = Downloading | EntryAdded | EntryCompleted | EntryFailed | PartFailed | Completed | Failed

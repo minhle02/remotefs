@@ -1,6 +1,6 @@
 # Phase 05: public API — design
 
-**Status:** proposed. Phase 05 of [INTENT.md §9](../INTENT.md#9-order-of-work).
+**Status:** built: 707 tests (63 new), mypy clean; see §8 for where the build differs. Phase 05 of [INTENT.md §9](../INTENT.md#9-order-of-work).
 Requirements: R-OPEN-1, R-EVT-1 to R-EVT-4, R-API-1 to R-API-6, R-NF-3, R-RET-4
 (sweep on open), the table of INTENT §5.5, and INTENT §8.1 (decided here).
 
@@ -466,3 +466,36 @@ No browser is needed.
 - Cancelling a build when its last handle closes: builds run to the end.
 - Random access in `stream` (seek back): IV uses `materialize`.
 - Re-transcoding a leaf found damaged on read: today it is `LeafDamaged`.
+
+## 8. As built
+
+Where the code differs from the sections above, and why.
+
+| # | Difference | Why |
+|---|---|---|
+| 1 | A path never added, after a build that failed or was cancelled: `EntryUnavailable(why of the build)`, not `EntryNotFound` | After a failed build, absence is not known; `EntryNotFound` only after a build that completed |
+| 2 | Each handle takes a lease of its own, through `Build.when_complete(hook)`, run after `finish` and before `Completed` | A shared lease would be let go by the first handle to close |
+| 3 | `Subscription.get(timeout)` raises `TimeoutError` on timeout, None only at the end; so does `Handle.wait(timeout)` while the build runs | The design left the timeout case open |
+| 4 | `LeafIndex.finished(why: str \| None)` instead of an `Outcome` | Avoids a circular import |
+| 5 | A resumed build first publishes `EntryAdded` and `EntryCompleted` for the rows already complete | The transcoder skips them without events: a reader would wait for them for ever |
+| 6 | `Completed` / `Failed` are published after the writer lock is let go; a cancelled build publishes `Failed("closed")` | When `wait()` returns, a sweep or another process can work at once |
+| 7 | The session and the plaintext are closed before `build.finish()` | `finish` deletes the download folder |
+| 8 | An unexpected exception in a build is logged (`log.exception`) and becomes `Failed("internal error")`, not raised again | It would be lost in the executor |
+| 9 | `stream` checks the `.zst` size against `stored_size` at open, and the bytes read against `size` at the end | zstd does not see a frame cut short at a block edge |
+| 10 | `LeafStream` is a `BufferedReader` over a raw zstd reader; a seek back inside the buffer works, beyond it does not | — |
+| 11 | Sweep on open runs on the first open of a process; the interval uses `settings.cache.clock` | No earlier sweep to count from |
+| 12 | `rfs.close()` also closes the fetcher (`aclose()`, if it has one) on the shared loop | — |
+| 13 | Phase 04: `RemoteCache.has_plain`; `begin(version, timeout=None)`, polled by the build in 0.2 s turns so a `waiting` build can be cancelled; `begin` opens a new `Database` instead of closing the one other threads use | `close()` would otherwise wait 30 minutes; R-NF-3 (8 threads opening at once) |
+| 14 | Phase 01: `LoopThread.stop()` also shuts the loop's default executor down | Its `to_thread` workers stayed alive |
+| 15 | The R-EVT-4 probe waits up to 1 s for each library lock from inside the callback, instead of a non-blocking try | Other threads hold the locks briefly; a lock held by the callback's own thread never comes free, so it is still caught |
+
+Known limits, for phase 06:
+
+- Each `read` or `stream` takes a lease (a file lock) and touches the database:
+  measure it.
+- `RemoteFileSystem` keeps one lock per materialized path and never prunes
+  them.
+- A callback that blocks for more than 5 s makes `handle.close()` log a
+  warning and return; its daemon thread stays until the callback returns.
+- Two over-server tests depend on the rate-limited mock server's timing.
+

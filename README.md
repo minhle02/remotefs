@@ -33,15 +33,15 @@ the cache and its retention, and handing a file back.
 fetcher), and adapters to consumers such as the IntegratedViewer
 `VirtualFileSystem`, which live in the consumer's project.
 
-## Usage (target API, not built yet)
+## Usage
 
 ```python
-from remotefilesystem import Part, RemoteFileSpec, RemoteFileSystem
+from remotefilesystem import (Completed, EntryCompleted, Part, RemoteFileSpec,
+                              RemoteFileSystem, Settings)
 
 class MyFetcher:
-    def fetch(self, spec, part: int, offset: int, length: int) -> bytes: ...
-
-rfs = RemoteFileSystem(cache_root="~/.cache/rfs", fetcher=MyFetcher())
+    # async: it runs on the library's event loop. Raise FetchError(transient=...) when it fails.
+    async def fetch(self, spec, part: int, offset: int, length: int) -> bytes: ...
 
 spec = RemoteFileSpec(
     id="3f9a...", version=1734172800,
@@ -51,15 +51,28 @@ spec = RemoteFileSpec(
     include=("android/**",),          # optional; default is everything
 )
 
-handle = rfs.open(spec)               # download and transcode, resume, or return at once
-for event in handle.events():         # Downloading, EntryAdded, EntryCompleted, EntryFailed, ...
-    ...
+# older_spec: a spec older than a complete version in the cache is served by the newer
+# version ("serve_newer", the default) or raises StaleSpec ("error").
+with RemoteFileSystem("~/.cache/rfs", MyFetcher(), settings=Settings(older_spec="serve_newer")) as rfs:
+    # Complete at once, or joined to the build running in this process, or a new build.
+    # on_event is called on a thread of its own, never with a lock of the library held.
+    handle = rfs.open(spec, on_event=lambda event: print(event))
+    for event in handle.events():     # the whole story from the start, as an iterator:
+        ...                           # Downloading, EntryAdded, EntryCompleted, EntryFailed,
+                                      # PartFailed, then Completed or Failed
 
-path = "android/logcat001.tar.gz/logcat.txt"
-data = handle.read(path)              # bytes
-with handle.materialize(path) as p:   # a plain file on disk, kept while held
-    ...
+    path = "android/logcat001.tar.gz/logcat.txt"
+    data = handle.read(path)          # bytes; waits for the leaf (read(path, timeout=...))
+    with handle.stream(path) as f:    # a buffered file, forward seeks only
+        f.read(1024)
+    with handle.materialize(path) as p:   # a plain file on disk, kept while held
+        ...
+    handle.identity(path)             # "<id>@<version>/<path>"
+    handle.close()                    # a view: the build goes on
 ```
+
+`rfs.sweep()` runs the retention sweep now; `open` also starts one, at most once an hour.
+`rfs.close()` cancels the builds (each resumes next time), closes the handles and stops the threads.
 
 ## Design
 

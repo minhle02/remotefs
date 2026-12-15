@@ -34,3 +34,35 @@ def mock_server(_session_server: MockServer):
     yield _session_server
     for field in fields(Settings):
         setattr(_session_server.settings, field.name, defaults[field.name])
+
+
+@pytest.fixture
+def no_leaked_threads():
+    """After the test (and the fixtures that depend on this one), no thread it started is still alive."""
+    import threading
+    import time
+    before = set(threading.enumerate())
+    yield
+    deadline = time.monotonic() + 3
+    while True:
+        extra = [t for t in threading.enumerate() if t not in before and t.is_alive()]
+        if not extra or time.monotonic() > deadline:
+            break
+        time.sleep(0.02)
+    assert not extra, f"threads left running: {[t.name for t in extra]}"
+
+
+@pytest.fixture
+def rfs_factory(tmp_path: Path, no_leaked_threads):
+    """Makes ``RemoteFileSystem`` instances on ``tmp_path / 'cache'``; closes them after the test."""
+    from remotefilesystem import RemoteFileSystem
+    made: list[RemoteFileSystem] = []
+
+    def make(fetcher, *, root: Path | None = None, **options) -> RemoteFileSystem:
+        rfs = RemoteFileSystem(root or tmp_path / "cache", fetcher, **options)
+        made.append(rfs)
+        return rfs
+
+    yield make
+    for rfs in reversed(made):
+        rfs.close()

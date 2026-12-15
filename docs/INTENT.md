@@ -357,5 +357,5 @@ Each phase has its design in `docs/<NN>_<name>/DESIGN.md` ([AGENT.md](AGENT.md))
 | [02](02_archive_readers/DESIGN.md) | Archive readers: telling formats apart, zip (with spanned), 7z, tar.gz, tar.xz, part-set names, passwords | R-ID-1b, R-TX-1*, R-TX-5, R-TX-8* | Done |
 | [03](03_transcoder/DESIGN.md) | Transcoder: recursion, filter, nested part sets, spooling, `.zst`, failed and fake archives, safe paths | R-FILTER-1, R-TX-2* to R-TX-4, R-TX-8c | Done |
 | [04](04_store/DESIGN.md) | Store: SQLite, version folders, file lock, leases, retention, resuming a transcode | R-CACHE-*, R-LOCK-*, R-RET-*, R-TX-6, R-TX-7 | Done |
-| [05](05_public_api/DESIGN.md) | Public API: `RemoteFileSystem`, the handle, events, `read`, `stream`, `materialize`, `identity` | R-OPEN-*, R-EVT-*, R-API-* | Next |
-| 06 | Measure and harden: big fixtures, the throughput of §6.1, Windows | R-NF-*, §6.1 | |
+| [05](05_public_api/DESIGN.md) | Public API: `RemoteFileSystem`, the handle, events, `read`, `stream`, `materialize`, `identity` | R-OPEN-*, R-EVT-*, R-API-* | Done |
+| 06 | Measure and harden: big fixtures, the throughput of §6.1, Windows | R-NF-*, §6.1 | Next |

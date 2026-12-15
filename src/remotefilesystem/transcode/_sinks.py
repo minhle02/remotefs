@@ -52,8 +52,8 @@ class ZstdLeafSink:
         except OSError as error:
             ctx.store.discard(path)
             raise ctx.disk_error(path, error) from None
-        self._writer = zstandard.ZstdCompressor(level=ctx.settings.level).stream_writer(
-            self._file, closefd=False)
+        self._writer = zstandard.ZstdCompressor(
+            level=ctx.settings.level, write_checksum=True).stream_writer(self._file, closefd=False)
 
     def write(self, data: bytes) -> None:
         if self._ctx.jobs.cancelled:
