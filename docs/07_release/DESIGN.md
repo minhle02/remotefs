@@ -1,6 +1,6 @@
 # Phase 07: release — design
 
-**Status:** design. Phase 07 of [INTENT.md §9](../INTENT.md#9-order-of-work).
+**Status:** built: 790 tests pass (11 new), mypy clean on darwin and win32, `check_dist.py` and `check_installed.py` checked on a local build, the workflow passes the GitHub schema check. The workflow has not run on GitHub yet. See §8. Phase 07 of [INTENT.md §9](../INTENT.md#9-order-of-work).
 Requirement: R-NF-1 (one package for every platform), and a way to give a
 fixed version to IntegratedViewer.
 
@@ -220,3 +220,17 @@ Check on GitHub, by the user (a push of a tag is outward-facing):
 - Signed artifacts (`actions/attest-build-provenance`).
 - A changelog file in place of `--generate-notes`.
 - A version from the git tag (`uv_build` does not do dynamic versions).
+
+## 8. As built
+
+| # | Difference | Why |
+|---|---|---|
+| 1 | `check_dist.main` has `--root` (the repository root) | The test runs `main` on a fake repository |
+| 2 | `check_dist` also checks that the sdist has `pyproject.toml` and the right version, and reports a bad wheel name | Cheap, and a bad sdist is as bad as a bad wheel |
+| 3 | When `dist/` does not have one wheel and one sdist, `check` gives only that error | The other checks have no file to look at |
+| 4 | `Requires-Dist` is compared as text with `pyproject.toml`, without spaces and case; no markers or extras | The project has none |
+| 5 | `normalize` takes epoch, pre (also `alpha`, `beta`, `c`, `pre`, `preview`), post and dev; not local versions (`+…`) | A release tag has no local version |
+| 6 | The workflow keeps the tag in `env.TAG: inputs.tag \|\| github.ref_name`; the release job sets `GH_REPO` | `workflow_dispatch` and push share one path; the release job has no checkout |
+| 7 | Pre-release: the bash pattern `(a\|b\|rc\|dev)[.-]?[0-9]*$` on the tag | Checked: `v0.1.0`, `v1.10.0`, `v0.1.0.post1` are final; `a1`, `b2`, `rc1`, `.dev1` are pre-releases |
+| 8 | The test puts the script module in `sys.modules` before it runs it | A dataclass needs its module there |
+| 9 | `.gitignore` has `dist/` | `uv build` writes there |

@@ -1,7 +1,7 @@
 [project]
 name = "remotefilesystem"
 version = "0.1.0"
-description = "Add your description here"
+description = "Read files in remote archives, also nested ones, over HTTP range requests, with a local cache"
 readme = "README.md"
 authors = [
     { name = "minhle02", email = "85542294+minhle02@users.noreply.github.com" }

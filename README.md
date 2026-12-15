@@ -67,11 +67,25 @@ The requirements are in [docs/INTENT.md](docs/INTENT.md).
 The library needs Python 3.12 or later. All dependencies have binary wheels, and none needs a system library.
 The library runs on Windows, macOS and Linux. The tests run on all three systems (see [Development](#development)).
 
-1. Add the library to your project. Use the path of this repository:
+1. Add the library to your project. Use one of these ways.
 
-   ```sh
-   uv add /path/to/RemoteFileSystem
-   ```
+   - Install the wheel of a release. Replace `<version>` with the version, for example `0.1.0`:
+
+     ```sh
+     uv add "remotefilesystem @ https://github.com/minhle02/remotefs/releases/download/v<version>/remotefilesystem-<version>-py3-none-any.whl"
+     ```
+
+   - Install from a tag of the git repository:
+
+     ```sh
+     uv add "remotefilesystem @ git+https://github.com/minhle02/remotefs@v0.1.0"
+     ```
+
+   - Install from a checkout on your disk. Use this to work on the library at the same time:
+
+     ```sh
+     uv add /path/to/RemoteFileSystem
+     ```
 
 2. Import the names from the top-level package:
 
@@ -636,6 +650,27 @@ Every dependency must have binary wheels for Windows, macOS and Linux. Do not ad
 Each push runs GitHub Actions (`.github/workflows/ci.yml`).
 One job runs the tests and `mypy` on Ubuntu, macOS and Windows, with Python 3.12 and 3.13, and runs `uv sync` in each example folder.
 Another job runs `scripts/check_wheels.py`.
+
+### Make a release
+
+A tag that starts with `v` makes a GitHub Release. There is no upload to PyPI.
+
+1. Change `version` in `pyproject.toml`. Commit the change.
+2. Make the tag. The tag is `v` and the version, for example `v0.1.0`:
+
+   ```sh
+   git tag v0.1.0
+   git push origin v0.1.0
+   ```
+
+3. Wait for the workflow `.github/workflows/release.yml`. It does these steps:
+   - It builds the wheel and the sdist one time.
+   - It runs `scripts/check_dist.py`. The tag must agree with `version`.
+   - It installs the wheel on Ubuntu, macOS and Windows, with Python 3.12 and 3.13. It runs the tests on the installed wheel.
+   - It makes the release with both files. It marks a version with `a`, `b`, `rc` or `dev` as a pre-release.
+
+If one job fails, the workflow makes no release. To run the workflow again on a tag that exists, use `workflow_dispatch` and give the tag.
+To check the files on your computer, run `uv build` and then `uv run scripts/check_dist.py dist --tag v<version>`.
 
 To measure the speed and the memory on a real bug report, see [scripts/bench/README.md](scripts/bench/README.md).
 The design of each phase is in `docs/<NN>_<name>/DESIGN.md`.

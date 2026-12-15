@@ -359,4 +359,4 @@ Each phase has its design in `docs/<NN>_<name>/DESIGN.md` ([AGENT.md](AGENT.md))
 | [04](04_store/DESIGN.md) | Store: SQLite, version folders, file lock, leases, retention, resuming a transcode | R-CACHE-*, R-LOCK-*, R-RET-*, R-TX-6, R-TX-7 | Done |
 | [05](05_public_api/DESIGN.md) | Public API: `RemoteFileSystem`, the handle, events, `read`, `stream`, `materialize`, `identity` | R-OPEN-*, R-EVT-*, R-API-* | Done |
 | [06](06_measure_harden/DESIGN.md) | Measure and harden: big fixtures, the throughput of §6.1, Windows | R-NF-*, §6.1 | Done |
-| [07](07_release/DESIGN.md) | Release: one wheel, tested on every platform, on a GitHub Release | R-NF-1 | Next |
+| [07](07_release/DESIGN.md) | Release: one wheel, tested on every platform, on a GitHub Release | R-NF-1 | Built, first tag next |
