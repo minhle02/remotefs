@@ -122,3 +122,71 @@ async def test_pool_works_as_async_context_manager():
         assert await future == 1
     with pytest.raises(RuntimeError):
         await pool.submit(_returns_one)
+
+
+# --- priorities and reprioritize -----------------------------------------------
+
+async def _held_pool() -> tuple[TaskPool, asyncio.Event, asyncio.Future]:
+    """A pool of one worker, kept busy until the event is set."""
+    pool = TaskPool(task_count=1)
+    gate = asyncio.Event()
+    busy = await pool.submit(gate.wait)
+    await asyncio.sleep(0.01)  # the worker takes the gate task
+    return pool, gate, busy
+
+async def test_lower_priority_runs_first():
+    pool, gate, busy = await _held_pool()
+    order: list[int] = []
+    async def record(value: int) -> None:
+        order.append(value)
+    futures = [await pool.submit_keyed(p, p, record, p) for p in (5, 1, 3)]
+    gate.set()
+    await asyncio.gather(busy, *futures)
+    assert order == [1, 3, 5]
+    await pool.stop()
+
+async def test_equal_priorities_run_in_order():
+    pool, gate, busy = await _held_pool()
+    order: list[str] = []
+    async def record(value: str) -> None:
+        order.append(value)
+    futures = [await pool.submit_keyed(name, 0, record, name) for name in "abcd"]
+    gate.set()
+    await asyncio.gather(busy, *futures)
+    assert order == list("abcd")
+    await pool.stop()
+
+async def test_reprioritize_moves_a_waiting_task_ahead_and_runs_it_once():
+    pool, gate, busy = await _held_pool()
+    order: list[str] = []
+    async def record(value: str) -> None:
+        order.append(value)
+    futures = [await pool.submit_keyed(name, (2, i), record, name) for i, name in enumerate("abcd")]
+    assert pool.reprioritize("c", (0, 0))
+    assert pool.reprioritize("c", (0, 0))   # already as soon: still waiting, no change
+    assert pool.reprioritize("d", (1, 0))
+    gate.set()
+    await asyncio.gather(busy, *futures)
+    assert order == ["c", "d", "a", "b"]
+    await pool.stop()
+
+async def test_reprioritize_of_a_started_done_or_unknown_task_is_false():
+    pool = TaskPool(task_count=1)
+    gate = asyncio.Event()
+    running = await pool.submit_keyed("running", 0, gate.wait)
+    done = await pool.submit_keyed("done", 1, _returns_one)
+    await asyncio.sleep(0.01)
+    assert not pool.reprioritize("running", -1)
+    assert not pool.reprioritize("unknown", -1)
+    gate.set()
+    await asyncio.gather(running, done)
+    assert not pool.reprioritize("done", -1)
+    await pool.stop()
+
+async def test_a_key_is_queued_once():
+    pool, gate, busy = await _held_pool()
+    await pool.submit_keyed("k", 0, _returns_one)
+    with pytest.raises(ValueError):
+        await pool.submit_keyed("k", 0, _returns_one)
+    gate.set()
+    await pool.stop()

@@ -1,25 +1,12 @@
 import logging
-import sys
 
-class _LoggerRegistry:
-    loggers : dict[str, logging.Logger] = {}
+_PACKAGE = "remotefilesystem"
 
-    @classmethod
-    def get_or_create(cls, name : str) -> logging.Logger:
-        logger : logging.Logger | None = cls.loggers.get(name, None)
-        if not logger:
-            logger = logging.getLogger(name)
-            cls.loggers[name] = logger
-        return logger
+# A library does not configure logging: the program that uses it adds handlers
+# and sets levels. The NullHandler only keeps Python from printing
+# "No handlers could be found" for this package.
+logging.getLogger(_PACKAGE).addHandler(logging.NullHandler())
 
-def get_logger(name : str = "remotefilesystem") -> logging.Logger:
-    package_logger = logging.getLogger("remotefilesystem")
-    if not package_logger.handlers:
-        handler = logging.StreamHandler(sys.stdout)
-        handler.setFormatter(logging.Formatter(
-            "%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-            datefmt="%Y-%m-%d %H:%M:%S",
-        ))
-        package_logger.addHandler(handler)
-        package_logger.setLevel(logging.DEBUG)
+
+def get_logger(name : str = _PACKAGE) -> logging.Logger:
     return logging.getLogger(name)

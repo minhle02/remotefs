@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Hashable
 from typing import Any
 
 from remotefilesystem.di._logger import get_logger
@@ -32,6 +32,24 @@ class TaskPool:
         task = TaskSpec.create(fn, *args, **kwargs)
         await self._scheduler.add_task(task)
         return task.future
+
+    async def submit_keyed(self, key : Hashable, priority : Any, fn : Callable[..., Awaitable[Any]],
+                           *args : Any, **kwargs : Any) -> asyncio.Future:
+        """
+        Submit with a priority (lower runs sooner) and a key, which ``reprioritize``
+        can use while the task waits. Priorities of one pool must be of one kind.
+        """
+        if self._stopped:
+            raise RuntimeError("TaskPool is stopped, cannot submit new tasks")
+        task = TaskSpec.create(fn, *args, **kwargs)
+        await self._scheduler.add_task(task, priority, key)
+        return task.future
+
+    def reprioritize(self, key : Hashable, priority : Any) -> bool:
+        """
+        Move a waiting task forward. False if no task with this key is waiting.
+        """
+        return self._scheduler.reprioritize(key, priority)
 
     async def stop(self) -> None:
         """

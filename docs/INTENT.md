@@ -82,9 +82,11 @@ class RemoteFileSpec:
 All parts of a remote file are one byte space: part 2 starts at the byte after
 the last of part 1. A multipart archive is downloaded and read as one file.
 
-- **R-DL-1** The caller gives a `Fetcher`:
-  `fetch(spec, part, offset, length) -> bytes`, with `offset` inside that part.
-  Auth, headers and the business's retry rules are in it.
+- **R-DL-1** The caller gives a `Fetcher`, whose
+  `async fetch(spec, part, offset, length) -> bytes` gives that range of one
+  part, with `offset` inside that part. Auth and headers are in it. It tries
+  once and raises `FetchError(transient=...)`; the library retries (R-DL-7).
+  `HttpFetcher` is the fetcher over HTTP Range requests.
 - **R-DL-2** Before fetching, the byte space is cut into chunks of 4 MiB
   (configurable), and the free disk space is checked against `size_in_bytes`.
   Not enough space: the open fails before any fetch.
@@ -270,3 +272,17 @@ made again if IV needs to parse the file again.
    - For a non-solid 7z or a zip with a filter, fetch only the byte ranges of
      the matching entries.
    - A priority for a leaf a user waits for.
+
+## 9. Order of work
+
+Each phase has its design in `docs/<NN>_<name>/DESIGN.md` ([AGENT.md](AGENT.md)).
+
+| Phase | What | Requirements | State |
+|---|---|---|---|
+| 00 | Mock server and fixtures; the worker pool | test support | Done |
+| [01](01_download/DESIGN.md) | Download: the spec, chunks on disk, fetching by priority, the chunks as one seekable file | R-ID-1a, R-DL-* | Done |
+| 02 | Archive readers: telling formats apart, zip (with spanned), 7z, tar.gz, tar.xz, part-set names, passwords | R-ID-1b, R-TX-1*, R-TX-5 | Next |
+| 03 | Transcoder: recursion, filter, nested part sets, spooling, `.zst`, failed and fake archives, safe paths | R-FILTER-1, R-TX-2* to R-TX-4 | |
+| 04 | Store: SQLite, version folders, file lock, leases, retention, resuming a transcode | R-CACHE-*, R-LOCK-*, R-RET-*, R-TX-6, R-TX-7 | |
+| 05 | Public API: `RemoteFileSystem`, the handle, events, `read`, `stream`, `materialize`, `identity` | R-OPEN-*, R-EVT-*, R-API-* | |
+| 06 | Measure and harden: big fixtures, the throughput of §6.1, Windows | R-NF-*, §6.1 | |
