@@ -1,6 +1,6 @@
 # Phase 06: measure and harden — design
 
-**Status:** built on macOS: 776 tests (69 new, 4 Windows-only skipped), mypy clean on darwin and win32, wheels checked; Windows awaits its first CI run. See §8. Phase 06 of [INTENT.md §9](../INTENT.md#9-order-of-work).
+**Status:** built. CI passes on Windows and Ubuntu (Python 3.12 and 3.13); on macOS, 779 tests pass locally (4 Windows-only skipped). mypy is clean on darwin and win32; wheels checked. See §8. Phase 06 of [INTENT.md §9](../INTENT.md#9-order-of-work).
 Requirements: R-NF-1 (platforms and wheels), INTENT §6.1 (measured once, on a
 real bug report), and two limits left by earlier phases: Windows (phase 04 §7)
 and a remote file that changes (phase 01 §7). The rest of the earlier limits
@@ -320,9 +320,14 @@ First fixture run (`RESULTS.md`): M1 19.6 MB/s (the mock server's limit), M3
 target, and it seems to grow with the solid block. The real run decides
 whether the follow-up of M4 (find the holder, or a `7z` subprocess) comes next.
 
-Risks for the first Windows run: `MockServer.replace_file` may meet a file
-the server still holds; a leaf replaced while a `LeafStream` holds it; the
-database and lock files are not under `long_path` (they sit at the top of the
-remote folder, short); `tmp_path` clean-up with files open; one lock-timeout
-test has a 1.5 s upper bound.
+Fixes from the Windows CI runs (`3587c59`, `f41b163`):
+
+| # | Difference | Why |
+|---|---|---|
+| 9 | `FileLock.remove()`: POSIX unlinks then releases; Windows releases then unlinks. `unlink_retry()` for files that a reader closes soon | Windows cannot delete a locked or open file (WinError 32) |
+| 10 | `_remote._rebuild` closes the retired version's handles before it deletes the files | Same |
+| 11 | `ChunkStore.delete_all` closes the read handles under one lock and skips a `.part` it cannot delete; `write()` closes the handle before `os.replace`; `read()` raises `KeyError` after a discard | Same |
+| 12 | `safe_join` checks lexically (`normpath` and `is_relative_to`), and does not follow links; `FolderStore` uses it | `resolve()` gave 8.3 short names on the runner, so good paths failed the check |
+| 13 | `MockServer.hold(path, first, last)` stops a range until the test lets it go; the timing tests use it in place of sleeps | The Windows runner is slow, and the fixed times failed |
+| 14 | A reader that finds its chunk deleted after the `has()` check asks the session again; the session raises the download's own error (`Downloader.failure`) | Race on Windows 3.12: a changed remote file gave `internal error` in place of `RemoteChanged` |
 
