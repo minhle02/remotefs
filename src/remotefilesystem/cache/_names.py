@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import ntpath
+import os
 import re
 import sys
 from pathlib import Path
@@ -43,8 +44,10 @@ def remote_folder_name(spec: RemoteFileSpec) -> str:
 
 def safe_join(root: Path, relative: str) -> Path:
     """``root / relative``, refusing a path that leaves ``root``."""
+    # Lexical, not ``resolve()``: on Windows ``resolve`` expands 8.3 short names only for what exists, so the
+    # answer changed while another thread made the folder. The names come from ``disk_path``; no link is followed.
     target = root / relative
-    if not target.resolve().is_relative_to(root.resolve()):
+    if not Path(os.path.normpath(target)).is_relative_to(Path(os.path.normpath(root))):
         raise ValueError("the path leaves the folder")
     return target
 

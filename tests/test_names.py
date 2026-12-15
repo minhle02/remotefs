@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ntpath
 import re
 import sys
 from pathlib import Path
@@ -109,7 +110,9 @@ def test_long_path_is_the_path_itself_off_windows(tmp_path, monkeypatch):
 def test_long_path_prefixes_on_windows_only(monkeypatch):
     # The logic runs here with ``sys.platform`` patched; on the Windows runner ``test_long_path_works_for_real`` runs it.
     monkeypatch.setattr("sys.platform", "win32")
-    assert str(long_path("/c/dir/x.txt")) == "\\\\?\\\\c\\dir\\x.txt"
+    assert str(long_path("C:/dir/x.txt")) == "\\\\?\\C:\\dir\\x.txt"
+    # a path with no drive gets the current one on Windows: the expectation is made the same way
+    assert str(long_path("/c/dir/x.txt")) == "\\\\?\\" + ntpath.abspath("/c/dir/x.txt")
     already = long_path("/c/dir")
     assert long_path(already) == already
     assert str(long_path("//server/share/x")) == "\\\\?\\UNC\\server\\share\\x"

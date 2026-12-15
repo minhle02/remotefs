@@ -100,7 +100,7 @@ def _delete_orphans(remote: RemoteCache, report: SweepReport) -> None:
                 shutil.rmtree(long_path(child), ignore_errors=True)
                 report.orphans_deleted += 1
             elif not long_path(remote.version_folder(version)).exists():
-                child.unlink(missing_ok=True)
+                lock.remove()
                 report.orphans_deleted += 1
         finally:
             lock.release()

@@ -13,6 +13,9 @@ In pytest, run it in the test's process:
         server.settings.drop_rate = 0.5      # change the faults while it runs
         server.stats.snapshot()              # what was served
         server.replace_file("plain-log/app.log", b"new bytes")   # a file that changes under it
+        with server.hold("plain-log/app.log", first=1000) as hold:   # requests for byte 1000 on wait...
+            hold.wait_hit(5)                 # ...until one has come, and then
+        # the ``with`` ends: the held requests go on
 
 Endpoints:
     GET, HEAD /<path>     the file; the query string is ignored (like a signed URL)
@@ -61,6 +64,47 @@ class Settings:
     block_size: int = 64 * 1024   # bytes written at a time
     etag: str = "strong"          # "strong", "weak" (W/"..."), or "none": no ETag header
     last_modified: bool = True    # False: no Last-Modified header
+
+
+class Hold:
+    """Requests for a range of a file wait, before the first byte of their body, until ``release``.
+
+    A request is held if its path is ``path`` and its range overlaps ``first`` to ``last``
+    (``last`` None: to the end of the file). Made by ``MockServer.hold``; also a context manager.
+    """
+
+    def __init__(self, path: str, first: int = 0, last: int | None = None) -> None:
+        self.path = "/" + path.lstrip("/")
+        self.first, self.last = first, last
+        self._released = threading.Event()
+        self._hit = threading.Event()
+        self.hits = 0
+
+    def matches(self, path: str, first: int, last: int) -> bool:
+        return (path == self.path and last >= self.first
+                and (self.last is None or first <= self.last))
+
+    @property
+    def released(self) -> bool:
+        return self._released.is_set()
+
+    def release(self) -> None:
+        """Let the held requests, and later ones, go."""
+        self._released.set()
+
+    def wait_hit(self, timeout: float) -> bool:
+        """Wait until a request is held. False if none came in ``timeout`` seconds."""
+        return self._hit.wait(timeout)
+
+    def _arrive(self) -> None:
+        self.hits += 1
+        self._hit.set()
+
+    def __enter__(self) -> Hold:
+        return self
+
+    def __exit__(self, *_) -> None:
+        self.release()
 
 
 class Stats:
@@ -172,7 +216,8 @@ def create_app(root: Path, settings: Settings | None = None, stats: Stats | None
     app.state.settings, app.state.stats = settings, stats
     buckets: dict[str, TokenBucket] = {}   # made in the server's event loop
     generations: dict[Path, int] = {}      # how often ``replace_file`` changed a file
-    app.state.root, app.state.generations = root, generations
+    holds: list[Hold] = []                 # added and removed from the test's thread; read here
+    app.state.root, app.state.generations, app.state.holds = root, generations, holds
 
     def total_bucket() -> TokenBucket:
         if "total" not in buckets:
@@ -256,6 +301,11 @@ def create_app(root: Path, settings: Settings | None = None, stats: Stats | None
         if request.method == "HEAD":
             return reply(status, headers)
 
+        for hold in list(holds):
+            if not hold.released and hold.matches("/" + path, first, last):
+                hold._arrive()
+                while not hold.released:
+                    await asyncio.sleep(0.01)
         drop_at = rng.randrange(length) if length and rng.random() < settings.drop_rate else None
         record["status"] = status
         return StreamingResponse(_body(file, first, length, drop_at, record),
@@ -327,7 +377,15 @@ class MockServer:
         generations = self.app.state.generations
         generations[file] = generations.get(file, 0) + 1
 
+    def hold(self, relative: str, first: int = 0, last: int | None = None) -> Hold:
+        """Make requests for bytes ``first`` to ``last`` of a file wait until ``Hold.release``."""
+        hold = Hold(relative, first, last)
+        self.app.state.holds.append(hold)
+        return hold
+
     def stop(self) -> None:
+        for hold in self.app.state.holds:
+            hold.release()
         if self._thread:
             self._server.should_exit = True
             self._thread.join(timeout=10)

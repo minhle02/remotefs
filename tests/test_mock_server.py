@@ -286,3 +286,24 @@ def test_the_stats_record_the_if_range_header(mock_server, mock_data):
     httpx.get(url, headers={"Range": "bytes=0-9", "If-Range": '"x"'})
     httpx.get(url, headers={"Range": "bytes=0-9"})
     assert [r["if_range"] for r in mock_server.stats.snapshot()["requests"]] == ['"x"', None]
+
+
+def test_a_held_range_waits_until_it_is_released(mock_server, mock_data):
+    import threading
+    got: list[int] = []
+
+    def ask(range_header: str) -> None:
+        got.append(httpx.get(mock_server.url + PLAIN, headers={"Range": range_header}, timeout=10).status_code)
+
+    with mock_server.hold(PLAIN, first=1000) as hold:
+        other = threading.Thread(target=ask, args=("bytes=0-99",))
+        held = threading.Thread(target=ask, args=("bytes=900-1100",))
+        other.start()
+        other.join(5)
+        assert got == [206] and not hold.wait_hit(0)          # a range before the hold is served
+        held.start()
+        assert hold.wait_hit(5)
+        held.join(0.3)
+        assert held.is_alive() and got == [206]               # this one waits
+    held.join(5)
+    assert got == [206, 206]

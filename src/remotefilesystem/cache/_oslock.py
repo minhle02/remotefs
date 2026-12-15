@@ -55,6 +55,42 @@ class FileLock:
         finally:
             file.close()
 
+    def remove(self) -> None:
+        """Let the lock go and delete its file. Harmless if not held.
+
+        Windows cannot delete a file this process has open, so there the file goes after the lock is let go
+        (a process that took the lock in between keeps the file: the delete fails and is left to a later sweep).
+        Elsewhere the file goes first, while the lock is still held.
+        """
+        file, self._file = self._file, None
+        if file is None:
+            return
+        try:
+            if sys.platform != "win32":
+                self.path.unlink(missing_ok=True)
+            _unlock(file)
+        finally:
+            file.close()
+        if sys.platform == "win32":
+            try:
+                self.path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def unlink_retry(path: Path, wait: float = 1.0) -> None:
+    """Delete ``path`` (missing is fine). On Windows a file may stay open a moment after its owner closed it
+    (a virus scanner, a closing sqlite connection): try again for ``wait`` seconds, then raise."""
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            path.unlink(missing_ok=True)
+            return
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.02)
+
 
 if sys.platform == "win32":
     import ctypes

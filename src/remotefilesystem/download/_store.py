@@ -81,13 +81,16 @@ class ChunkStore:
             if self._discarded:             # a write that was in flight when ``discard`` ran
                 temporary.unlink(missing_ok=True)
                 return
+            handle = self._handles.pop(chunk.index, None)
+            if handle is not None:          # Windows replaces no file that is open
+                handle.close()
             os.replace(temporary, path)
             self._done.add(chunk.index)
 
     def read(self, chunk: Chunk, offset: int, size: int) -> bytes:
         """Up to ``size`` bytes of a done chunk, from ``offset`` inside it."""
         with self._lock:
-            if chunk.index not in self._done:
+            if chunk.index not in self._done or self._discarded:
                 raise KeyError(f"chunk {chunk.index} is not downloaded")
             handle = self._handles.pop(chunk.index, None)
             if handle is None:
@@ -99,13 +102,23 @@ class ChunkStore:
             return handle.read(size)
 
     def delete_all(self) -> None:
-        """Delete every chunk file and ``.part`` file of this folder."""
-        self.close()
+        """Delete every chunk file and ``.part`` file of this folder.
+
+        The read handles close first, in the same step (Windows deletes no open file). A ``.part`` file
+        that a write in flight still has open stays: that write deletes it when it ends (see ``write``).
+        """
         with self._lock:
+            self._close_handles()
             self._done.clear()
             for entry in os.scandir(self.folder):
-                if entry.is_file() and (_CHUNK_NAME.fullmatch(entry.name)
-                                        or entry.name.endswith(_PART_SUFFIX)):
+                if not entry.is_file():
+                    continue
+                if entry.name.endswith(_PART_SUFFIX):
+                    try:
+                        os.unlink(entry.path)
+                    except PermissionError:
+                        pass
+                elif _CHUNK_NAME.fullmatch(entry.name):
                     os.unlink(entry.path)
 
     def discard(self) -> None:
@@ -117,6 +130,9 @@ class ChunkStore:
     def close(self) -> None:
         """Close the open file handles. The store can still be used after."""
         with self._lock:
-            for handle in self._handles.values():
-                handle.close()
-            self._handles.clear()
+            self._close_handles()
+
+    def _close_handles(self) -> None:
+        for handle in self._handles.values():
+            handle.close()
+        self._handles.clear()

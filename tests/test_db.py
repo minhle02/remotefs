@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+from contextlib import closing
 
 import pytest
 
@@ -78,7 +79,7 @@ def _garbage(path):
 
 def _truncated(path):
     _good_file(path)
-    with sqlite3.connect(path) as conn:
+    with closing(sqlite3.connect(path)) as conn, conn:        # ``with conn`` commits, it does not close
         for i in range(200):
             conn.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (f"k{i}", "x" * 200))
     for suffix in ("-wal", "-shm"):
@@ -88,7 +89,7 @@ def _truncated(path):
 
 def _wrong_schema(path):
     _good_file(path)
-    with sqlite3.connect(path) as conn:
+    with closing(sqlite3.connect(path)) as conn, conn:
         conn.execute("UPDATE meta SET value='99' WHERE key='schema'")
 
 

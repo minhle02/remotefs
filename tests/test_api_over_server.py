@@ -21,6 +21,10 @@ from remotefilesystem import Completed, Downloading, EntryAdded, EntryCompleted,
 from remotefilesystem.spec import Part
 
 
+# Held: the end of the middle part (of 82 KB), fewer requests than there are workers, so the others go on.
+HELD_FROM = 60_000
+
+
 def server_spec(mock_server, mock_data, name: str, version: int = 1) -> RemoteFileSpec:
     entry = remote_of(mock_data, name)
     return RemoteFileSpec(id=name, version=version,
@@ -60,17 +64,18 @@ def test_end_to_end_events_come_in_order_and_every_leaf_reads(mock_server, mock_
 def test_a_leaf_is_read_while_the_rest_still_downloads(mock_server, mock_data, rfs_factory):
     name = "bugreport-zip-spanned"
     spec = server_spec(mock_server, mock_data, name)
-    mock_server.settings.total_rate = 100_000
+    middle = remote_of(mock_data, name)["parts"][1]["url"]
     rfs = rfs_factory(HttpFetcher(), decryptor=decryptor_for(mock_data), settings=api_settings())
     recorder = EventRecorder()
-    started = time.monotonic()
-    handle = rfs.open(spec, on_event=recorder)
-    first = recorder.wait_for(EntryCompleted, 60).path
-    data = handle.read(first)
-    assert handle.status == "building" and time.monotonic() - started < 2.4
-    assert sha256(data) == remote_of(mock_data, name)["leaves"][first]["sha256"]
-    last = [e for e in recorder.snapshot() if isinstance(e, Downloading)]
-    assert not last or last[-1].bytes_done < spec.size_in_bytes
+    with mock_server.hold(middle, first=HELD_FROM) as hold:                  # the end of the middle part waits
+        handle = rfs.open(spec, on_event=recorder)
+        first = recorder.wait_for(EntryCompleted, 60).path
+        data = handle.read(first)
+        assert hold.wait_hit(60)                            # the download reached the held part, and waits
+        assert handle.status == "building" and not hold.released
+        assert sha256(data) == remote_of(mock_data, name)["leaves"][first]["sha256"]
+        last = [e for e in recorder.snapshot() if isinstance(e, Downloading)]
+        assert not last or last[-1].bytes_done < spec.size_in_bytes
     assert handle.wait(60).completed
     assert any(isinstance(e, EntryAdded) for e in recorder.snapshot())
 

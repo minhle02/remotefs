@@ -14,9 +14,12 @@ from remotefilesystem.download import DownloadSession, DownloadSettings, HttpFet
 from remotefilesystem.events import EntryCompleted, TranscodeEvent
 from remotefilesystem.spec import Part, RemoteFileSpec
 from remotefilesystem.transcode import Transcoder
+from mock_server import Hold
 from transcode_fakes import EventLog, MemoryStore, assert_leaves
 
 CHUNK = 16 * 1024
+# Held: the end of the middle part (of 82 KB), fewer requests than there are workers, so the others go on.
+HELD_FROM = 60_000
 
 
 def settings(**changes: Any) -> DownloadSettings:
@@ -33,8 +36,10 @@ def spec_for(mock_server, entry: dict) -> RemoteFileSpec:
 
 
 def transcode(tmp_path: Path, mock_server, mock_data, name: str, rate: int,
-              decryptor: TestGcmDecryptor | None = None) -> tuple[MemoryStore, EventLog, list[bool]]:
-    """Run the transcoder over a download; note, at each EntryCompleted, whether the download was done."""
+              decryptor: TestGcmDecryptor | None = None, hold: Hold | None = None) -> tuple[MemoryStore, EventLog, list[bool]]:
+    """Run the transcoder over a download; note, at each EntryCompleted, whether the download was done.
+
+    A ``hold`` of the mock server is released after the first EntryCompleted has been noted."""
     entry = remote_of(mock_data, name)
     mock_server.settings.total_rate = rate
     store, log = MemoryStore(), EventLog()
@@ -47,6 +52,8 @@ def transcode(tmp_path: Path, mock_server, mock_data, name: str, rate: int,
             log(event)
             if isinstance(event, EntryCompleted):
                 done_when_completed.append(session.done)
+                if hold is not None:
+                    hold.release()
 
         transcoder = Transcoder(session.spec, store, tmp_path / "spool", decryptor=decryptor,
                                 password=lambda spec, path: entry["password"], on_event=hear)
@@ -72,8 +79,10 @@ def test_the_first_leaf_completes_before_the_download_is_done(tmp_path, mock_ser
     # A zip is read entry by entry, so its first leaf is whole when the first chunks are there.
     # (py7zr asks for a whole solid block at once, so a 7z waits for its block: not checked here.)
     entry = remote_of(mock_data, "bugreport-zip-spanned")
-    store, log, done_when_completed = transcode(tmp_path, mock_server, mock_data,
-                                                "bugreport-zip-spanned", rate=250_000)
+    middle = entry["parts"][1]["url"]
+    with mock_server.hold(middle, first=HELD_FROM) as hold:      # the end of the middle part waits; released when the first leaf is noted
+        store, log, done_when_completed = transcode(tmp_path, mock_server, mock_data,
+                                                    "bugreport-zip-spanned", rate=0, hold=hold)
     assert_leaves(store.leaves, entry["leaves"])
     assert done_when_completed and done_when_completed[0] is False
 
